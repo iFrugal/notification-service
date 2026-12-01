@@ -39,6 +39,7 @@ Can be used as a **Spring Boot Starter** (library) or deployed as a **standalone
   - [Send Batch](#send-batch)
   - [Admin Endpoints](#admin-endpoints)
 - [Kafka Integration](#kafka-integration)
+- [Routing events to channels](#routing-events-to-channels)
 - [Adding Custom Providers](#adding-custom-providers)
   - [How providers are resolved](#how-providers-are-resolved)
   - [Option 1: Spring Bean](#option-1-spring-bean)
@@ -82,6 +83,7 @@ Can be used as a **Spring Boot Starter** (library) or deployed as a **standalone
 - **Dual Deployment**: Use as library (starter) or standalone Docker service
 - **REST & Kafka**: Accept notifications via REST API or Kafka consumer
 - **Audit Trail**: `NotificationAuditService` SPI; off by default (`NoOpAuditService`), and with `notification.audit.enabled=true` records go to the in-memory or JDBC audit store of the selected store family, or to your own bean (DD-07, DD-33)
+- **Event routing and durable dispatch**: Opt-in `notification-routing` turns domain events (`ORDER_SHIPPED`) into recorded per-recipient decisions through YAML rules, recipient resolution and gates, and sends them with durable retries; events come from a transactional outbox table or Kafka (DD-41 to DD-43, since 1.5.0)
 - **Fail-Fast Validation**: All providers validated at startup
 
 ---
@@ -133,7 +135,8 @@ Push has a built-in FCM provider and WhatsApp a built-in Meta Cloud API provider
 | `notification-rest` | REST controllers, filters and webhooks; opt-in with `notification.rest.enabled=true` |
 | `notification-kafka` | Kafka consumer for async notifications |
 | `notification-redis` | Redis-backed stores and rate limiter (`notification.store.type=redis`) |
-| `notification-store-jdbc` | PostgreSQL-backed stores over plain SQL (`notification.store.type=jdbc`) |
+| `notification-store-jdbc` | PostgreSQL-backed stores over plain SQL (`notification.store.type=jdbc`), the routing dispatch store and the outbox event source |
+| `notification-routing` | Event routing and durable dispatch; opt-in with `notification.routing.enabled=true`, not pulled by the starter (since 1.5.0) |
 | `notification-channels/*` | Built-in providers: `email-provider-smtp`, `email-provider-ses`, `email-provider-acs`, `sms-provider-twilio`, `push-provider-fcm`, the FCM credentials adapter `push-provider-fcm-google-auth`, `whatsapp-core` and `whatsapp-provider-meta` |
 | `notification-spring-boot-starter` | The dependency to add in library mode; every module brings its own auto-configuration |
 | `notification-server` | Standalone application with Dockerfile; bundles every built-in provider (ACS and FCM since 1.2.0, WhatsApp since 1.2.2) |
@@ -1387,6 +1390,111 @@ registry is enabled.
 
 ---
 
+## Routing events to channels
+
+Since 1.5.0 the optional `notification-routing` module lets an application emit domain events and leave the fan-out to the library: which channels, which recipients, which template, and whether each one may be sent at all.
+Every decision is recorded, and a durable dispatcher sends the allowed ones with retries.
+Design: [DD-41](docs/design-decisions/41-event-routing.md) (routing), [DD-42](docs/design-decisions/42-jdbc-outbox-event-source.md) (outbox source), [DD-43](docs/design-decisions/43-durable-dispatch.md) (dispatch).
+
+```xml
+<dependency>
+    <groupId>com.github.ifrugal</groupId>
+    <artifactId>notification-routing</artifactId>
+</dependency>
+```
+
+An online shop writes `ORDER_SHIPPED` into its outbox table in the same transaction that marks the order shipped:
+
+```sql
+INSERT INTO shop.outbox (tenant_id, event_type, event_key, payload)
+VALUES ('shop-1', 'ORDER_SHIPPED', 'order-42', '{"orderId": "order-42", "customerId": "c-7", "carrier": "ACME Freight"}');
+```
+
+The rules, in `application.yml` or a file it imports:
+
+```yaml
+notification:
+  store:
+    type: jdbc                       # durable dispatch table; memory works for a single test instance
+  routing:
+    enabled: true
+    rules:
+      - event-type: ORDER_SHIPPED
+        max-age: PT24H               # not sent at all once a day late
+        channels:
+          email:
+            template-id: order-shipped
+          push:
+            template-id: order-shipped
+            gates: [quiet-hours]
+      - event-type: PAYMENT_FAILED
+        mode: shadow                 # record what would be sent, send nothing
+        mandatory: true              # recipients cannot opt out
+        channels:
+          email:
+            template-id: payment-failed
+    channels:
+      sms:
+        enabled: false               # switched off in this environment
+    source:
+      jdbc-outbox:
+        enabled: true
+        table: shop.outbox
+```
+
+The application tells the library who an event notifies, with a `RecipientResolver`:
+
+```java
+@Bean
+RecipientResolver recipientResolver(CustomerDirectory customers) {
+    return (event, channel) -> {
+        Customer customer = customers.find(event.tenantId(), (String) event.payload().get("customerId"));
+        return switch (channel) {
+            case EMAIL -> List.of(new ResolvedRecipient(customer.id(),
+                    new EmailRecipient(customer.id(), customer.email(), null, null, null, null),
+                    customer.locale(), Map.of("firstName", customer.firstName())));
+            case PUSH -> List.of(ResolvedRecipient.of(customer.id(), PushRecipient.forUser(customer.id())));
+            default -> List.of();
+        };
+    };
+}
+```
+
+and, optionally, decides per recipient with a `ChannelGate`:
+
+```java
+@Bean
+ChannelGate quietHours(CustomerPreferences preferences) {
+    return new ChannelGate() {
+        public String id() { return "quiet-hours"; }
+        public GateKind kind() { return GateKind.PREFERENCE; }   // skipped for mandatory rules
+        public GateResult evaluate(GateContext context) {
+            return preferences.inQuietHours(context.recipient().recipientKey())
+                    ? GateResult.deny("quiet hours") : GateResult.allow();
+        }
+    };
+}
+```
+
+A gate is either named by a channel rule (`gates: [quiet-hours]`) or runs for every dispatch when `global()` returns `true`, in `@Order`.
+The built-in gates run around them: `channel-enabled` and `event-enabled` first (`notification.routing.channels.<channel>.enabled`, `notification.routing.events.<type>.enabled`), `reachable` (the recipient has an address for the channel) last.
+Rule attributes (`attributes:` on a rule or channel) are free-form values your gates can read; the library does not.
+
+What happens to the event:
+
+1. The outbox source reads the row once it commits, even when a lower id commits later, and hands it to the router.
+2. The router writes one dispatch per channel and recipient: `PENDING`, `SHADOW`, or `SKIPPED` with the denying gate and its reason.
+   A redelivered event changes nothing.
+3. The dispatcher sends each `PENDING` dispatch through the normal send path with the idempotency key `eventId:channel:recipientKey`: `SENT`, or a retry with backoff and Retry-After, then `DEAD` after `max-attempts` (default 5 per channel), `DEAD` at once for a permanent or ambiguous failure, `EXPIRED` past `max-age`.
+
+`DispatchAdminService` lists dispatches by status, tenant, event type or event id, and requeues a `DEAD` or `EXPIRED` one.
+Events can also come from Kafka (`notification.routing.source.kafka.enabled=true`, one JSON event per record) or from an `EventSource` of your own.
+Metrics: `notification.routing.events`, `notification.routing.decisions`, `notification.dispatch` and, for the outbox, `notification.routing.outbox.lag`.
+
+The JDBC tables, grants and every outbox property are in the [store module README](notification-store-jdbc/README.md#event-routing-since-150).
+
+---
+
 ## Adding Custom Providers
 
 ### How providers are resolved
@@ -1879,6 +1987,7 @@ The host application supplies the `DataSource` and the JDBC driver.
 The core registers GraalVM reflection hints for the built-in provider classes and, at AOT build time, for every provider class your configuration names with `fqcn`.
 `notification-store-jdbc` registers hints for the JSON it stores.
 Since 1.2.3 `push-provider-fcm` registers its `ServiceLoader` file and token provider factories (`FcmRuntimeHints`).
+Since 1.5.0 `notification-routing` registers binding hints for the routing value types (`RoutingRuntimeHints`).
 Native image support is not yet claimed or tested in CI; verify a native build of your own application before relying on it.
 
 ---

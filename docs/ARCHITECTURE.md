@@ -132,6 +132,11 @@ The defaults are `@Bean` methods in `NotificationCoreDefaultsAutoConfiguration` 
 | `RecipientGuard` | `notification-api` | `ConfiguredRecipientGuard` (when enabled) | - | - | Allow-list, redirect or drop before dispatch (DD-34) |
 | `MessageScrubber` | `notification-api` | `MessageScrubber.placeholders()` | - | - | Scrubs error messages before they are persisted (DD-32) |
 | `WebhookHandler` | `notification-api` | Twilio and SES handlers (`notification-rest`), `MetaWebhookHandler` (`whatsapp-provider-meta`) | - | - | Verifies and parses one provider's callbacks, routed by id by `WebhookDispatcher` (DD-36) |
+| `EventSource` | `notification-api` | none; `JdbcOutboxEventSource` (`notification-store-jdbc`), `KafkaEventSource` (`notification-kafka`) | - | `JdbcOutboxEventSource` | Delivers domain events at least once to the router (DD-41, DD-42) |
+| `RecipientResolver` | `notification-api` | none: the application supplies it | - | - | Who an event notifies on a channel (DD-41) |
+| `ChannelGate` | `notification-api` | built-in `channel-enabled`, `event-enabled`, `reachable` (`notification-routing`) | - | - | Allows or denies one dispatch, as a policy or a preference (DD-41) |
+| `RoutingRuleSource` | `notification-api` | `PropertiesRoutingRuleSource` (`notification-routing`) | - | - | Supplies routing rules (DD-41) |
+| `DispatchStore` | `notification-api` | `InMemoryDispatchStore` (`notification-routing`) | - | `JdbcDispatchStore` | Durable per-send decisions and their delivery, leased claims (DD-43) |
 | `ChannelContentRenderer` | `notification-core` | none: FreeMarker; `WhatsAppContentRenderer` in `whatsapp-core` | - | - | Renders one channel's content instead of the template engine, before the claim with validate-before-dispatch (DD-35) |
 
 Dead-letter replay (DD-15, DD-19) claims entries before sending, acknowledges with `remove` and gives them back with `release`, under `notification.dead-letter.replay-lease`.
@@ -151,7 +156,9 @@ Each module lists its own auto-configuration in `META-INF/spring/org.springframe
 | `notification-redis` | `NotificationRedisAutoConfiguration` | After Boot's Redis, **before** the core defaults |
 | `notification-store-jdbc` | `JdbcStoreAutoConfiguration` | After Boot's `DataSource`, **before** the core defaults |
 | `notification-rest` | `NotificationRestAutoConfiguration` | **After** the core defaults and Redis, so its `@ConditionalOnMissingBean` on the logging delivery-event listener sees any store |
-| `notification-kafka` | `NotificationKafkaAutoConfiguration` | Before Boot's Kafka |
+| `notification-kafka` | `NotificationKafkaAutoConfiguration`; `KafkaEventSourceAutoConfiguration` (since 1.5.0) | Before Boot's Kafka; the event source after it |
+| `notification-store-jdbc` | `JdbcRoutingAutoConfiguration` (since 1.5.0) | **Before** `NotificationRoutingAutoConfiguration`, so its dispatch store wins |
+| `notification-routing` | `NotificationRoutingAutoConfiguration` (since 1.5.0) | After the core, so it finds `NotificationService` |
 | each provider module | `SmtpEmailProviderAutoConfiguration`, `SesEmailProviderAutoConfiguration`, `AcsEmailProviderAutoConfiguration`, `TwilioSmsProviderAutoConfiguration`, `FcmPushProviderAutoConfiguration` | Unordered |
 
 Running the Redis and JDBC auto-configurations before the core defaults is what lets their stores win: the in-memory default's `@ConditionalOnMissingBean` then sees the selected store and backs off.
@@ -189,6 +196,12 @@ Two renderers for one channel fail startup.
 `whatsapp-provider-meta` calls the Graph API through its own `MetaHttpTransport` (`java.net.http` by default) and classifies every answer into a `FailureType` and a documented error code, without retrying itself.
 Credentials come from a `MetaCredentialsProvider` bean per tenant on every send, else from the tenant's provider properties.
 
+**Event routing (DD-41 to DD-43, since 1.5.0).**
+With `notification.routing.enabled=true`, `EventSourceRunner` starts every `EventSource` with the `EventRouter`.
+The router finds the event type's rule, asks the application's `RecipientResolver` for each channel's recipients, runs the gate pipeline (`channel-enabled`, `event-enabled`, global gates, the rule's named gates, `reachable`) and writes one `DispatchRecord` per event, channel and recipient with insert-if-absent, so a redelivered event changes nothing.
+The `Dispatcher` claims due `PENDING` records under a lease and sends each through `NotificationService.send` with the idempotency key `eventId:channel:recipientKey`, so routed sends take the whole send path above; it maps the outcome to `SENT`, a retry, `DEAD`, `SKIPPED` or `EXPIRED`.
+The JDBC outbox source never holds a connection between polls and tolerates ids that commit out of order (DD-42).
+
 **Webhook handlers (DD-36).**
 Provider callbacks are `WebhookHandler` beans (Twilio and SES in `notification-rest`, Meta in its provider module), routed by id by the core's servlet-free `WebhookDispatcher`, which publishes their events to the `DeliveryEventListener`s and counts them.
 The REST module's `WebhookController` is one generic route over it; an application without the REST module calls the dispatcher from its own endpoint.
@@ -219,6 +232,7 @@ Per DD-21 + DD-22 (Phase 16), the service exposes:
 - `/actuator/health/{dlq,idempotency,rateLimit,deliveryEvents}` —
   per-SPI status. DLQ flips to `OUT_OF_SERVICE` (not `DOWN`) at
   configurable fullness threshold so K8s probes don't restart-spam.
+- `notification.routing.*` and `notification.dispatch` (since 1.5.0) - routed events, recorded decisions by channel, status and gate, dispatch outcomes, and the outbox lag gauge of the JDBC source.
 - `/actuator/metrics/notification.*` — counters across the send path
   (sends, retries, rate-limit denied, idempotency replay, DLQ added,
   webhook events, signature failures), gauges (DLQ size, delivery
@@ -251,9 +265,10 @@ surface" — the service itself does not ship admin auth).
 notification-api                  SPIs, DTOs, exceptions; no logic
 notification-core                 Default impls, business logic, autoconfig
 notification-rest                 REST controllers, filters, webhook surface
-notification-kafka                Kafka consumer
+notification-kafka                Kafka consumer; Kafka event source for routing
 notification-redis                Redis-backed SPI implementations (DD-14)
-notification-store-jdbc           PostgreSQL-backed stores over plain SQL
+notification-store-jdbc           PostgreSQL-backed stores over plain SQL; dispatch store and outbox source
+notification-routing              Event routing and durable dispatch, opt-in (DD-41, DD-43)
 notification-channels/*           Channel + provider implementations
   notification-channel-email
     email-provider-smtp
@@ -272,11 +287,12 @@ notification-server               Standalone Docker app; bundles every built-in 
 notification-service-bom          Bill of materials for every library jar above
 ```
 
-Total: 23 modules, including the root, the BOM and the aggregator poms.
+Total: 24 modules, including the root, the BOM and the aggregator poms.
 The strict separation lets consumers pull only the providers they use, so an SMTP-only deployment doesn't transitively inherit AWS or Twilio SDKs, and FCM with a service-account key doesn't inherit the Google auth library.
 The BOM's parent is `ifrugal-parent`, not the root pom, so importing it manages only this project's artifacts and leaves Spring Boot, Jackson and the provider SDKs to the application.
 `scripts/check-bom.sh`, run in CI, fails when a jar module is missing from the BOM or the BOM's version differs from the reactor's.
 AWS SNS SMS, Twilio or MSG91 WhatsApp and APNs providers are planned; until they ship, the `SmsProvider`, `WhatsAppProvider` and `PushProvider` SPIs in `notification-api` are the extension points.
+`notification-routing` is not pulled by the starter: an application that routes events adds it, and nothing of it runs without `notification.routing.enabled=true`.
 Audit has no module of its own: the `NotificationAuditService` SPI, its `NoOpAuditService` default and the store-backed service live in `notification-core`, with the in-memory audit store; the JDBC audit store is in `notification-store-jdbc`, and Redis has none.
 
 ## Cross-cutting invariants
