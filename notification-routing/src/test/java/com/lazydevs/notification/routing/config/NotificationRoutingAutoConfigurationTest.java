@@ -178,6 +178,30 @@ class NotificationRoutingAutoConfigurationTest {
     }
 
     @Test
+    void idempotencyWarning_forEveryPolicyButReleaseAll_andForIdempotencyOff() {
+        assertThat(NotificationRoutingAutoConfiguration.idempotencyWarning(binder(Map.of()))).isEmpty();
+        assertThat(NotificationRoutingAutoConfiguration.idempotencyWarning(binder(Map.of(
+                "notification.idempotency.failure-policy", "release-all")))).isEmpty();
+        assertThat(NotificationRoutingAutoConfiguration.idempotencyWarning(binder(Map.of(
+                "notification.idempotency.failure-policy", "keep")))).get().asString()
+                .contains("failure-policy=KEEP").contains(Dispatcher.IDEMPOTENCY_POLICY_BLOCKS_RETRY);
+        assertThat(NotificationRoutingAutoConfiguration.idempotencyWarning(binder(Map.of(
+                "notification.idempotency.failure-policy", "RELEASE_TRANSIENT")))).get().asString()
+                .contains("failure-policy=RELEASE_TRANSIENT");
+        assertThat(NotificationRoutingAutoConfiguration.idempotencyWarning(binder(Map.of(
+                "notification.idempotency.retry-after-failure", "false")))).get().asString()
+                .contains("failure-policy=KEEP");
+        assertThat(NotificationRoutingAutoConfiguration.idempotencyWarning(binder(Map.of(
+                "notification.idempotency.enabled", "false")))).get().asString()
+                .contains("can be sent twice");
+    }
+
+    private static org.springframework.boot.context.properties.bind.Binder binder(Map<String, String> values) {
+        return new org.springframework.boot.context.properties.bind.Binder(
+                new org.springframework.boot.context.properties.source.MapConfigurationPropertySource(values));
+    }
+
+    @Test
     void runtimeHints_coverTheRoutingValueTypes_andAreImported() {
         RuntimeHints hints = new RuntimeHints();
         new RoutingRuntimeHints().registerHints(hints, getClass().getClassLoader());

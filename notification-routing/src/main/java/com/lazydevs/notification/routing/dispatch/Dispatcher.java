@@ -78,6 +78,12 @@ public class Dispatcher implements SmartLifecycle {
     /** Outcome tag: the lease ran out before the outcome was written. */
     public static final String LEASE_LOST = "lease_lost";
 
+    /**
+     * Error code of a dispatch made dead because the idempotency store would never let a retry resend:
+     * the failure of an earlier attempt is replayed, or its key is still held.
+     */
+    public static final String IDEMPOTENCY_POLICY_BLOCKS_RETRY = "IDEMPOTENCY_POLICY_BLOCKS_RETRY";
+
     /** Longest idempotency key the send path accepts. */
     static final int MAX_IDEMPOTENCY_KEY = 255;
 
@@ -152,6 +158,9 @@ public class Dispatcher implements SmartLifecycle {
         } catch (RateLimitExceededException e) {
             return Attempt.retry(failure(FailureType.TRANSIENT, e), e.getRetryAfter());
         } catch (IdempotencyInProgressException e) {
+            if (record.attempts() > 1) {
+                return Attempt.dead(heldKey(record));
+            }
             return Attempt.retry(failure(FailureType.TRANSIENT, e), null);
         } catch (NotificationException e) {
             // Template, configuration, provider resolution, key reuse: sending again cannot help.
@@ -202,10 +211,36 @@ public class Dispatcher implements SmartLifecycle {
         }
     }
 
+    /**
+     * A retry found its key still held. Either an earlier attempt of this dispatch failed and the idempotency
+     * failure policy kept the key ({@code KEEP}), or an earlier attempt never finished; either way waiting
+     * cannot resend. The failure type is the last recorded attempt's, or {@code AMBIGUOUS} when the earlier
+     * attempt left no outcome (it may have been delivered).
+     */
+    private static DispatchFailure heldKey(DispatchRecord record) {
+        FailureType type = record.lastFailureType() != null ? record.lastFailureType() : FailureType.AMBIGUOUS;
+        return new DispatchFailure(type, IDEMPOTENCY_POLICY_BLOCKS_RETRY,
+                "The idempotency key of an earlier attempt is still held (notification.idempotency.failure-policy"
+                        + " KEEP, or an attempt that never finished); a retry cannot resend. Requeue once the key"
+                        + " is released or expired.");
+    }
+
     static Attempt classify(NotificationResponse response) {
         if (response == null) {
             return Attempt.retry(new DispatchFailure(FailureType.UNKNOWN, "NULL_RESPONSE",
                     "The send path returned no response"), null);
+        }
+        boolean failed = response.status() == com.lazydevs.notification.api.NotificationStatus.FAILED
+                || response.status() == com.lazydevs.notification.api.NotificationStatus.REJECTED;
+        if (failed && Boolean.TRUE.equals(response.idempotentReplay())) {
+            // The idempotency store answered with an earlier attempt's failure instead of sending: it keeps
+            // the key (failure-policy RELEASE_TRANSIENT for a non-transient failure), so every retry would get
+            // the same answer until the key expires.
+            FailureType kept = response.failureType() != null ? response.failureType() : FailureType.UNKNOWN;
+            return Attempt.dead(new DispatchFailure(kept, IDEMPOTENCY_POLICY_BLOCKS_RETRY,
+                    "The idempotency store replayed an earlier failure (" + response.errorCode()
+                            + ") instead of sending; notification.idempotency.failure-policy keeps this key."
+                            + " Requeue once the key is released or expired."));
         }
         switch (response.status()) {
             case SENT, DELIVERED, ACCEPTED, PROCESSING -> {

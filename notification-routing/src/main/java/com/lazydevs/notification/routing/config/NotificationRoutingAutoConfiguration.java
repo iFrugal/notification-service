@@ -33,7 +33,13 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ImportRuntimeHints;
 
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.core.env.Environment;
+
 import java.time.Clock;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -56,6 +62,7 @@ import java.util.UUID;
 @ConditionalOnBooleanProperty("notification.routing.enabled")
 @EnableConfigurationProperties(RoutingProperties.class)
 @ImportRuntimeHints(RoutingRuntimeHints.class)
+@Slf4j
 public class NotificationRoutingAutoConfiguration {
 
     /** Micrometer metrics when the host has a registry; processed before the outer class's fallback. */
@@ -129,7 +136,9 @@ public class NotificationRoutingAutoConfiguration {
     @ConditionalOnBooleanProperty(name = "notification.routing.dispatch.enabled", matchIfMissing = true)
     @ConditionalOnMissingBean
     public Dispatcher notificationDispatcher(DispatchStore store, NotificationService notificationService,
-                                             RoutingProperties properties, RoutingMetrics metrics) {
+                                             RoutingProperties properties, RoutingMetrics metrics,
+                                             Environment environment) {
+        idempotencyWarning(Binder.get(environment)).ifPresent(log::warn);
         RoutingProperties.Dispatch d = properties.getDispatch();
         return new Dispatcher(store, notificationService, policy(properties),
                 new DispatcherSettings(d.getInterval(), d.getBatchSize(), d.getLease(), owner(d.getOwner()),
@@ -141,6 +150,29 @@ public class NotificationRoutingAutoConfiguration {
     @ConditionalOnMissingBean
     public DispatchAdminService dispatchAdminService(DispatchStore store) {
         return new DispatchAdminService(store);
+    }
+
+    /**
+     * The dispatcher relies on the idempotency key to stop a second send, and on a failed attempt
+     * releasing its key so a retry can send again (DD-43). Anything else is worth a WARN at startup.
+     */
+    static Optional<String> idempotencyWarning(Binder binder) {
+        boolean enabled = binder.bind("notification.idempotency.enabled", Boolean.class).orElse(true);
+        if (!enabled) {
+            return Optional.of("notification.routing is enabled with notification.idempotency.enabled=false: a"
+                    + " dispatch whose lease runs out in the middle of a send can be sent twice (DD-43).");
+        }
+        String policy = binder.bind("notification.idempotency.failure-policy", String.class)
+                .map(value -> value.trim().toUpperCase(Locale.ROOT).replace('-', '_'))
+                .orElseGet(() -> Boolean.FALSE.equals(binder.bind("notification.idempotency.retry-after-failure",
+                        Boolean.class).orElse(null)) ? "KEEP" : "RELEASE_ALL");
+        if (!"RELEASE_ALL".equals(policy)) {
+            return Optional.of("notification.routing is enabled with notification.idempotency.failure-policy="
+                    + policy + ": a failed send keeps its idempotency key, so a retry of that dispatch cannot"
+                    + " resend and the dispatch goes DEAD with " + Dispatcher.IDEMPOTENCY_POLICY_BLOCKS_RETRY
+                    + ". Use RELEASE_ALL for routed sends (DD-43).");
+        }
+        return Optional.empty();
     }
 
     static DispatchPolicy policy(RoutingProperties properties) {

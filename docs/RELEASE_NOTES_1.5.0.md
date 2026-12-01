@@ -68,7 +68,8 @@ The dispatcher reads `failureType` and `retryAfter` from `NotificationResponse` 
    The outbox source needs PostgreSQL 13 or later.
 3. Write a `RecipientResolver` bean, and `ChannelGate` beans for your policies and preferences.
 4. Add rules, start new events in `mode: shadow`, compare the `SHADOW` rows with what your existing sender sent, then switch to `live` and remove the direct call in the same release.
-5. Keep `notification.idempotency.enabled` on (the default) with a store shared by your replicas, so a dispatch whose lease ran out mid-send is not sent twice, and keep the idempotency `failure-policy` at `RELEASE_ALL` or `RELEASE_TRANSIENT`.
+5. Keep `notification.idempotency.enabled` on (the default) with a store shared by your replicas, so a dispatch whose lease ran out mid-send is not sent twice, and keep the idempotency `failure-policy` at `RELEASE_ALL` (the default).
+   With `KEEP` or `RELEASE_TRANSIENT` a retry cannot resend: the dispatch goes `DEAD` with `IDEMPOTENCY_POLICY_BLOCKS_RETRY`, and the dispatcher logs a WARN at startup.
 
 The outbox source requires each id to be taken by the INSERT that writes it (`DEFAULT nextval`, sequence `CACHE 1`).
 With an ORM id pool or a cached sequence, add an `xid8` column with `DEFAULT pg_current_xact_id()` and set `horizon-column`, or rows can be skipped (DD-42).
