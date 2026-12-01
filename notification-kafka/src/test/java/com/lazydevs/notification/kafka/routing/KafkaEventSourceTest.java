@@ -99,6 +99,17 @@ class KafkaEventSourceTest {
     }
 
     @Test
+    void anErrorFromTheHandler_isThrownForRetry_likeAnException() {
+        EventHandler linkage = event -> {
+            throw new NoClassDefFoundError("com/example/Missing");
+        };
+
+        assertThatThrownBy(() -> source.deliver(record(null, "{\"type\": \"ORDER_SHIPPED\"}", null), linkage))
+                .isInstanceOf(KafkaEventSource.EventHandlingException.class)
+                .hasCauseInstanceOf(NoClassDefFoundError.class);
+    }
+
+    @Test
     void typesTheHandlerDoesNotRoute_areAcknowledgedWithoutCallingIt() {
         EventHandler routed = new EventHandler() {
             @Override

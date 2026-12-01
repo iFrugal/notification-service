@@ -247,6 +247,42 @@ class DispatcherTest {
     }
 
     @Test
+    void anErrorFromTheSendPath_isRetried_andLaterPollsKeepRunning() {
+        store.recordAll(List.of(pending("d1", null)));
+        answer = request -> {
+            throw new NoClassDefFoundError("com/example/Missing");
+        };
+
+        dispatcher.dispatchDue();
+
+        assertThat(stored("d1").status()).isEqualTo(DispatchStatus.PENDING);
+        assertThat(stored("d1").lastError()).startsWith("NoClassDefFoundError");
+
+        InMemoryDispatchStore live = new InMemoryDispatchStore();
+        List<String> delivered = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Dispatcher scheduled = new Dispatcher(live, new StubService(), policy,
+                new DispatcherSettings(Duration.ofMillis(20), 10, Duration.ofMinutes(5), OWNER, "routing"),
+                RoutingMetrics.NOOP, java.time.Clock.systemUTC());
+        answer = request -> {
+            if ("d1".equals(request.getMetadata().get("dispatchId"))) {
+                throw new NoClassDefFoundError("com/example/Missing");
+            }
+            delivered.add(request.getMetadata().get("dispatchId"));
+            return NotificationResponse.sent(request, "smtp", "msg", T0, T0);
+        };
+        live.recordAll(List.of(pending("d1", null)));
+        scheduled.start();
+        try {
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5))
+                    .until(() -> live.find("d1").orElseThrow().attempts() >= 1);
+            live.recordAll(List.of(pending("d2", null)));
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).until(() -> delivered.contains("d2"));
+        } finally {
+            scheduled.stop();
+        }
+    }
+
+    @Test
     void pastMaxAge_isExpired_withoutSending() {
         store.recordAll(List.of(pending("d1", T0.plusSeconds(60))));
         clock.advance(Duration.ofSeconds(60));

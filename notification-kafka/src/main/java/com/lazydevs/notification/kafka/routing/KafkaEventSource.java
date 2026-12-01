@@ -144,7 +144,9 @@ public class KafkaEventSource implements EventSource {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new EventHandlingException(event.id(), e);
-        } catch (Exception e) {
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) { // NOSONAR - an Error is retried like an exception, never left to the container
             throw new EventHandlingException(event.id(), e);
         }
     }

@@ -156,7 +156,9 @@ public class Dispatcher implements SmartLifecycle {
         } catch (NotificationException e) {
             // Template, configuration, provider resolution, key reuse: sending again cannot help.
             return Attempt.dead(failure(FailureType.PERMANENT, e));
-        } catch (RuntimeException e) {
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) { // NOSONAR - an Error of one send (NoClassDefFoundError) fails that send only
             log.warn("Dispatch send threw: dispatchId={}, error={}", record.id(), e.getClass().getSimpleName());
             return Attempt.retry(new DispatchFailure(FailureType.UNKNOWN, e.getClass().getSimpleName(),
                     PiiMasking.redact(e.getMessage())), null);
@@ -328,7 +330,9 @@ public class Dispatcher implements SmartLifecycle {
             do {
                 claimed = dispatchDue();
             } while (running && claimed >= settings.batchSize());
-        } catch (RuntimeException e) {
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) { // NOSONAR - an escaping Error would cancel every later poll
             log.warn("Dispatch poll failed; claimed dispatches are retried when their lease runs out: {}",
                     PiiMasking.redact(e.toString()));
         }
