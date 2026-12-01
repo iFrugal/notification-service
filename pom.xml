@@ -34,6 +34,7 @@
         <module>notification-rest</module>
         <module>notification-redis</module>
         <module>notification-store-jdbc</module>
+        <module>notification-routing</module>
         <module>notification-spring-boot-starter</module>
         <module>notification-server</module>
     </modules>
@@ -353,6 +354,13 @@
             <dependency>
                 <groupId>${project.groupId}</groupId>
                 <artifactId>notification-store-jdbc</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <!-- Internal: notification-routing module (DD-41, DD-43) -->
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>notification-routing</artifactId>
                 <version>${project.version}</version>
             </dependency>
 
