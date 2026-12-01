@@ -186,3 +186,14 @@ CREATE TABLE IF NOT EXISTS notification_template_event (
 );
 
 CREATE INDEX IF NOT EXISTS notification_template_event_key_idx ON notification_template_event (tenant_key, channel, template_id, locale, id);
+
+CREATE TABLE IF NOT EXISTS notification_provider_message (
+    provider_name       VARCHAR(128) NOT NULL,
+    provider_message_id VARCHAR(512) NOT NULL,
+    tenant_id           VARCHAR(255) NOT NULL,
+    created_at          TIMESTAMPTZ  NOT NULL,
+    expires_at          TIMESTAMPTZ  NOT NULL,
+    CONSTRAINT notification_provider_message_pk PRIMARY KEY (provider_name, provider_message_id)
+);
+
+CREATE INDEX IF NOT EXISTS notification_provider_message_expires_at_idx ON notification_provider_message (expires_at);

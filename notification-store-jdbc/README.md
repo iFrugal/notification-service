@@ -51,10 +51,14 @@ notification:
   audit:
     enabled: true          # since 1.2.1: audit rows behind NotificationService.find(...)
     retention-days: 90     # default; drives expires_at of audit rows
+  webhooks:
+    tenant-resolution:
+      enabled: true        # since 1.4.0: provider_message rows, read when a callback arrives
+      ttl: PT24H           # default; drives expires_at of provider_message rows
 ```
 
 `JdbcStoreAutoConfiguration` activates only with `notification.store.type=jdbc` and `JdbcClient` on the classpath.
-Each store also requires its usual feature flag (`notification.idempotency.enabled`, which defaults to on; `notification.dead-letter.enabled`; `notification.delivery-events.enabled`; `notification.audit.enabled`) and backs off when the application defines its own bean of that SPI.
+Each store also requires its usual feature flag (`notification.idempotency.enabled`, which defaults to on; `notification.dead-letter.enabled`; `notification.delivery-events.enabled`; `notification.audit.enabled`; `notification.webhooks.tenant-resolution.enabled`) and backs off when the application defines its own bean of that SPI.
 The auto-configuration runs before the core in-memory defaults, so those back off when a JDBC store is registered.
 
 ## Properties
@@ -274,6 +278,17 @@ CREATE TABLE IF NOT EXISTS notification_template_event (
 );
 
 CREATE INDEX IF NOT EXISTS notification_template_event_key_idx ON notification_template_event (tenant_key, channel, template_id, locale, id);
+
+CREATE TABLE IF NOT EXISTS notification_provider_message (
+    provider_name       VARCHAR(128) NOT NULL,
+    provider_message_id VARCHAR(512) NOT NULL,
+    tenant_id           VARCHAR(255) NOT NULL,
+    created_at          TIMESTAMPTZ  NOT NULL,
+    expires_at          TIMESTAMPTZ  NOT NULL,
+    CONSTRAINT notification_provider_message_pk PRIMARY KEY (provider_name, provider_message_id)
+);
+
+CREATE INDEX IF NOT EXISTS notification_provider_message_expires_at_idx ON notification_provider_message (expires_at);
 ```
 
 The tables are:
@@ -283,6 +298,8 @@ The tables are:
 - `delivery_event`: one row per webhook event, de-duplicated on `(tenant, provider, provider event id)`, with the provider attributes as JSON.
 - `audit` (since 1.2.1): one row per `(tenant, request id)` with the send's lifecycle (status, failure type, error code, scrubbed error message, provider message id, timestamps), the caller's metadata as JSON, a masked recipient summary and a recipient count; never a recipient address.
   It is indexed for lookups by request id and by `(tenant, caller, idempotency key)`; `status` and `failure_type` are plain text without a check constraint, so later statuses need no migration.
+- `provider_message` (since 1.4.0): one row per `(provider name, provider message id)` with the tenant of the send, written when `notification.webhooks.tenant-resolution.enabled=true` and read when a delivery callback arrives (DD-39).
+  It holds no recipient data; rows expire `notification.webhooks.tenant-resolution.ttl` (default `PT24H`) after the send.
 
 Fields that are queried (tenant, request id, idempotency key, provider name, provider message id, status, attempts, timestamps, lease) are real, indexed columns.
 Payloads are JSON in `TEXT` columns.
@@ -310,6 +327,12 @@ ALTER TABLE notification_idempotency ADD COLUMN IF NOT EXISTS fingerprint VARCHA
 With `notification.audit.enabled=true`, also create the new `notification_audit` table and its three indexes, as in the reference schema above (the statements are `CREATE ... IF NOT EXISTS`, so re-running the whole reference script is safe).
 Without it, the audit table is not used and need not exist.
 
+### Upgrading to 1.4.0
+
+1.4.0 adds one table, `notification_provider_message`, and its `expires_at` index.
+Create them before setting `notification.webhooks.tenant-resolution.enabled=true`; without that switch the table is not used and need not exist.
+No existing table changes.
+
 The statement is additive and safe while 1.2.x is still running: 1.2.x neither reads nor writes the column.
 Rows written before the upgrade have no fingerprint, and the service never compares a missing fingerprint, so `reject-key-reuse` cannot refuse them.
 
@@ -320,7 +343,7 @@ The application role needs only these grants:
 ```sql
 GRANT SELECT, INSERT, UPDATE, DELETE
   ON notification_idempotency, notification_dead_letter, notification_delivery_event, notification_audit,
-     notification_push_device
+     notification_push_device, notification_provider_message
   TO notification_app;
 ```
 
@@ -349,8 +372,38 @@ How `tenant_id` is filled:
 - Push devices use the registration's own `tenantId` when it names one, else the current `TenantContext` tenant, else `NULL` (the pool scope); every other registry operation works in the `TenantContext` scope.
   An application that keeps devices per person rather than per organisation leaves `TenantContext` unset around registry calls and sends, and its policy must then admit `tenant_id IS NULL` rows for the roles that manage devices.
 
+- Delivery-event rows written while a webhook is handled get the sender's tenant when `notification.webhooks.tenant-resolution.enabled=true` (since 1.4.0): the dispatcher binds it as the `TenantContext` tenant from `provider_message`.
+- Provider message rows use the request's tenant (after the service has applied its default tenant); the column is `NOT NULL`.
+
 Under row-level security the session tenant must match the tenant written, otherwise the insert is refused.
 The dead-letter and delivery-event stores log and swallow that failure, as their SPIs require; the idempotency store lets it propagate; the audit store lets it propagate to the core audit service, which logs and swallows it so the send itself never fails.
+`JdbcDeliveryEventStore.addOrThrow` (since 1.4.0) reports it as `DeliveryEventStoreException` instead; the webhook dispatcher calls it with `notification.webhooks.fail-on-listener-error=true`, so the provider gets HTTP 500 and retries.
+A provider retry of an event already stored is not an error.
+The provider message store lets a failed insert propagate to the send path, which logs and swallows it.
+
+### Provider messages under row-level security (since 1.4.0)
+
+A delivery callback carries no tenant, so the `provider_message` lookup runs before any tenant is bound.
+The library cannot know your policy; with row-level security on this table, the role must be able to read it without a tenant.
+`JdbcProviderMessageTenantStoreIT` runs this recipe as a non-owner role under `FORCE ROW LEVEL SECURITY`:
+
+```sql
+ALTER TABLE notification_provider_message ENABLE ROW LEVEL SECURITY;
+-- The callback lookup: any row, no tenant needed. The table holds no recipient data.
+CREATE POLICY provider_message_lookup ON notification_provider_message FOR SELECT USING (true);
+-- The send path writes its own tenant only.
+CREATE POLICY provider_message_insert ON notification_provider_message FOR INSERT
+  WITH CHECK (tenant_id = current_setting('app.tenant', true));
+-- A new send may take over an expired row of any tenant (the insert is an upsert of expired rows only).
+CREATE POLICY provider_message_replace ON notification_provider_message FOR UPDATE
+  USING (expires_at <= now())
+  WITH CHECK (tenant_id = current_setting('app.tenant', true));
+-- The purge, from any session.
+CREATE POLICY provider_message_purge ON notification_provider_message FOR DELETE USING (expires_at <= now());
+```
+
+A live row of another tenant is never touched: the upsert only updates rows whose `expires_at` has passed.
+If your policy cannot allow a tenant-less read, declare your own `ProviderMessageTenantStore` or `DeliveryEventTenantResolver` bean, for example one that reads through a security-definer function.
 
 ## Push devices (since 1.2.3)
 
@@ -470,7 +523,7 @@ The REST replay endpoints follow this cycle, with the lease from `notification.d
 
 ## Expiry and purge
 
-Each row has an `expires_at`, from `notification.idempotency.ttl` for idempotency rows, from `notification.audit.retention-days` (default 90) for audit rows, from `notification.push.devices.purge-after` (default 270 days after the device was last seen) for push devices, and from the two retention properties for the other tables.
+Each row has an `expires_at`, from `notification.idempotency.ttl` for idempotency rows, from `notification.audit.retention-days` (default 90) for audit rows, from `notification.push.devices.purge-after` (default 270 days after the device was last seen) for push devices, from `notification.webhooks.tenant-resolution.ttl` (default one day) for provider messages, and from the two retention properties for the other tables.
 Expired rows are invisible to every read immediately; purging only reclaims the space.
 
 - `purgeExpired(batchSize)` on each store deletes at most one batch of expired rows and returns the count.
@@ -494,6 +547,7 @@ Under row-level security a purge only reaches the rows its session can see, so r
 
 The stores use no reflection apart from Jackson on the model types they serialise.
 `JdbcStoreRuntimeHints`, imported by the auto-configuration, registers binding hints for `NotificationRequest` (with its attachments and recipient subtypes), `NotificationResponse` and (since 1.2.3) `PushDevice`.
+The provider message store (since 1.4.0) serialises nothing and needs no hints.
 
 ## Testing
 

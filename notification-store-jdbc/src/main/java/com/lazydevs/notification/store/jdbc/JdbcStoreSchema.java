@@ -5,7 +5,8 @@ import java.util.Objects;
 
 /**
  * Renders the reference PostgreSQL DDL for the JDBC stores, including the
- * template store's version and event tables (DD-38, since 1.3.0).
+ * template store's version and event tables (DD-38, since 1.3.0) and the
+ * provider message to tenant table (DD-39, since 1.4.0).
  *
  * <p>The library never executes DDL. This helper exists so hosts can
  * generate the script for their own prefix and schema and feed it to
@@ -201,7 +202,17 @@ public final class JdbcStoreSchema {
                 CONSTRAINT {p}template_event_pk PRIMARY KEY (id)
             )""",
             "CREATE INDEX IF NOT EXISTS {p}template_event_key_idx"
-                    + " ON {template_event} (tenant_key, channel, template_id, locale, id)");
+                    + " ON {template_event} (tenant_key, channel, template_id, locale, id)",
+            """
+            CREATE TABLE IF NOT EXISTS {provider_message} (
+                provider_name       VARCHAR(128) NOT NULL,
+                provider_message_id VARCHAR(512) NOT NULL,
+                tenant_id           VARCHAR(255) NOT NULL,
+                created_at          TIMESTAMPTZ  NOT NULL,
+                expires_at          TIMESTAMPTZ  NOT NULL,
+                CONSTRAINT {p}provider_message_pk PRIMARY KEY (provider_name, provider_message_id)
+            )""",
+            "CREATE INDEX IF NOT EXISTS {p}provider_message_expires_at_idx ON {provider_message} (expires_at)");
 
     private final JdbcStoreTables tables;
 
@@ -238,6 +249,7 @@ public final class JdbcStoreSchema {
                 .replace("{push_device}", tables.pushDevice())
                 .replace("{template_version}", tables.templateVersion())
                 .replace("{template_event}", tables.templateEvent())
+                .replace("{provider_message}", tables.providerMessage())
                 .replace("{p}", tables.objectName(""));
     }
 }

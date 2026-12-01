@@ -6,6 +6,8 @@ import com.lazydevs.notification.api.deadletter.DeadLetterStore;
 import com.lazydevs.notification.api.delivery.DeliveryEventListener;
 import com.lazydevs.notification.api.delivery.DeliveryEventPublisher;
 import com.lazydevs.notification.api.delivery.DeliveryEventStore;
+import com.lazydevs.notification.api.delivery.DeliveryEventTenantResolver;
+import com.lazydevs.notification.api.delivery.ProviderMessageTenantStore;
 import com.lazydevs.notification.api.guard.RecipientGuard;
 import com.lazydevs.notification.api.idempotency.IdempotencyReleasePolicy;
 import com.lazydevs.notification.api.idempotency.IdempotencyStore;
@@ -18,6 +20,7 @@ import com.lazydevs.notification.api.webhook.WebhookHandler;
 import com.lazydevs.notification.core.audit.StoreBackedAuditService;
 import com.lazydevs.notification.core.caller.CallerRegistry;
 import com.lazydevs.notification.core.delivery.ListenerDeliveryEventPublisher;
+import com.lazydevs.notification.core.delivery.StoreDeliveryEventTenantResolver;
 import com.lazydevs.notification.core.guard.ConfiguredRecipientGuard;
 import com.lazydevs.notification.core.idempotency.FailurePolicyReleasePolicy;
 import com.lazydevs.notification.core.metrics.NotificationMetrics;
@@ -107,9 +110,40 @@ public class NotificationCoreAutoConfiguration {
     @ConditionalOnMissingBean(WebhookDispatcher.class)
     public WebhookDispatcher webhookDispatcher(ObjectProvider<WebhookHandler> handlers,
                                                ObjectProvider<DeliveryEventListener> listeners,
-                                               Optional<NotificationMetrics> metrics) {
+                                               Optional<NotificationMetrics> metrics,
+                                               ObjectProvider<DeliveryEventTenantResolver> tenantResolver,
+                                               NotificationProperties properties) {
         return new WebhookDispatcher(handlers.orderedStream().toList(),
-                () -> listeners.orderedStream().iterator(), metrics);
+                () -> listeners.orderedStream().iterator(), metrics, tenantResolver.getIfUnique(),
+                properties.getWebhooks().isFailOnListenerError());
+    }
+
+    /**
+     * Resolves the tenant of a delivery callback from the
+     * {@link ProviderMessageTenantStore} (DD-39) when
+     * {@code notification.webhooks.tenant-resolution.enabled=true}. Replace it
+     * by declaring another {@link DeliveryEventTenantResolver} bean, which the
+     * dispatcher uses whether or not this switch is on.
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "notification.webhooks.tenant-resolution", name = "enabled", havingValue = "true")
+    @ConditionalOnMissingBean(DeliveryEventTenantResolver.class)
+    public StoreDeliveryEventTenantResolver deliveryEventTenantResolver(
+            ObjectProvider<ProviderMessageTenantStore> store) {
+        return new StoreDeliveryEventTenantResolver(requireProviderMessageTenantStore(store.getIfUnique()));
+    }
+
+    /**
+     * Tenant resolution needs somewhere to keep the mappings. The Redis store family has no
+     * {@link ProviderMessageTenantStore}, so it fails startup instead of resolving nothing.
+     */
+    static ProviderMessageTenantStore requireProviderMessageTenantStore(ProviderMessageTenantStore store) {
+        if (store == null) {
+            throw new IllegalStateException("notification.webhooks.tenant-resolution.enabled=true needs a"
+                    + " ProviderMessageTenantStore: use notification.store.type=memory or jdbc"
+                    + " (notification-store-jdbc), or declare a ProviderMessageTenantStore bean");
+        }
+        return store;
     }
 
     @Bean
@@ -226,13 +260,19 @@ public class NotificationCoreAutoConfiguration {
             Optional<RecipientGuard> recipientGuard,
             Optional<IdempotencyReleasePolicy> releasePolicy,
             ObjectProvider<ChannelContentRenderer> renderers,
-            ObjectProvider<PushDeviceRegistry> pushDeviceRegistry) {
+            ObjectProvider<PushDeviceRegistry> pushDeviceRegistry,
+            ObjectProvider<ProviderMessageTenantStore> providerMessageTenants) {
+        // The send path records provider message tenants only when tenant resolution is on (DD-39).
+        ProviderMessageTenantStore tenantStore = properties.getWebhooks().getTenantResolution().isEnabled()
+                ? requireProviderMessageTenantStore(providerMessageTenants.getIfUnique())
+                : null;
         return new DefaultNotificationService(properties, providerRegistry, templateEngine, auditService,
                 idempotencyStore, rateLimiter, retryExecutor, deadLetterStore, metrics,
                 new NotificationServiceExtensions(messageScrubber, Clock.systemUTC(),
                         deliveryEventStore.orElse(null), recipientGuard.orElse(null),
                         releasePolicy.orElse(null), renderers.orderedStream().toList(),
-                        pushTargetExpansion(properties, pushDeviceRegistry.getIfAvailable())));
+                        pushTargetExpansion(properties, pushDeviceRegistry.getIfAvailable()))
+                        .withProviderMessageTenants(tenantStore));
     }
 
     /**

@@ -6,6 +6,8 @@ import com.lazydevs.notification.api.channel.NotificationProvider;
 import com.lazydevs.notification.api.channel.RenderedContent;
 import com.lazydevs.notification.api.deadletter.DeadLetterEntry;
 import com.lazydevs.notification.api.deadletter.DeadLetterStore;
+import com.lazydevs.notification.api.delivery.ProviderMessageTenant;
+import com.lazydevs.notification.api.delivery.ProviderMessageTenantStore;
 import com.lazydevs.notification.api.exception.NotificationException;
 import com.lazydevs.notification.api.exception.RateLimitExceededException;
 import com.lazydevs.notification.api.exception.TemplateRenderException;
@@ -38,6 +40,7 @@ import lazydevs.services.basic.filter.RequestContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -71,6 +74,8 @@ public class DefaultNotificationService implements NotificationService {
     private final Map<com.lazydevs.notification.api.Channel, ChannelContentRenderer> renderers;
     private final PushTargetExpansion pushTargets;
     private final Executor asyncExecutor;
+    private final ProviderMessageTenantStore providerMessageTenants;
+    private final Clock clock;
 
     /**
      * The 1.2.0 constructor: {@link NotificationServiceExtensions#defaults()}.
@@ -127,6 +132,8 @@ public class DefaultNotificationService implements NotificationService {
         this.renderers = renderersByChannel(extensions.renderers());
         this.pushTargets = extensions.pushTargets();
         this.asyncExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        this.providerMessageTenants = extensions.providerMessageTenants();
+        this.clock = extensions.clock();
         // Optional<IdempotencyStore>: empty when notification.idempotency.enabled=false.
         IdempotencyReleasePolicy releasePolicy = extensions.releasePolicy() != null ? extensions.releasePolicy()
                 : new FailurePolicyReleasePolicy(properties);
@@ -290,6 +297,9 @@ public class DefaultNotificationService implements NotificationService {
                 recordDeadLetter(request, response, attempts, response.failureType());
             }
 
+            // Before the audit outcome: the sooner the mapping exists, the fewer
+            // early callbacks arrive without a tenant (DD-39).
+            recordProviderMessageTenant(request, response);
             recordAuditOutcome(response);
 
             recordSendMetric(request.getChannel(), response.status(), receivedAt);
@@ -356,6 +366,29 @@ public class DefaultNotificationService implements NotificationService {
                                 .withFailureType(FailureType.UNKNOWN);
                 idempotency.get().close(request, idemKey, toRecord, this::refundUnsent);
             }
+        }
+    }
+
+    /**
+     * Remember the tenant of a send whose result carries a provider message id,
+     * so its delivery callbacks are handled in that tenant (DD-39). A failed
+     * send keeps its id too (an ambiguous failure may still be delivered). Never
+     * fails the send: a store error is logged and the callback will simply find
+     * no tenant.
+     */
+    private void recordProviderMessageTenant(NotificationRequest request, NotificationResponse response) {
+        if (providerMessageTenants == null || !StringUtils.hasText(response.provider())
+                || !StringUtils.hasText(response.providerMessageId())
+                || !StringUtils.hasText(request.getTenantId())) {
+            return;
+        }
+        try {
+            providerMessageTenants.record(new ProviderMessageTenant(response.provider(),
+                    response.providerMessageId(), request.getTenantId(), clock.instant()));
+        } catch (RuntimeException e) {
+            log.warn("Could not record the tenant of provider message: requestId={}, provider={}: {}",
+                    sanitizeForLog(request.getRequestId()), sanitizeForLog(response.provider()),
+                    PiiMasking.redact(e.toString()));
         }
     }
 

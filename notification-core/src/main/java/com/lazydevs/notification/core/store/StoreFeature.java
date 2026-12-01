@@ -46,7 +46,17 @@ public enum StoreFeature {
      *
      * @since 1.2.3
      */
-    PUSH_DEVICES("push.devices", false);
+    PUSH_DEVICES("push.devices", false),
+
+    /**
+     * The provider message to tenant mapping behind webhook tenant resolution
+     * (DD-39), switched on with {@code notification.webhooks.tenant-resolution.enabled}.
+     * Only the memory and JDBC families have a store; with the Redis family the
+     * application supplies its own {@code ProviderMessageTenantStore}.
+     *
+     * @since 1.4.0
+     */
+    PROVIDER_MESSAGE_TENANTS("webhooks.tenant-resolution", false);
 
     /** The global store family property. */
     public static final String STORE_TYPE_PROPERTY = "notification.store.type";

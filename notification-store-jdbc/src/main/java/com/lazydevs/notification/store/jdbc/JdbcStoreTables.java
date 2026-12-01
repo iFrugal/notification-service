@@ -98,6 +98,15 @@ public record JdbcStoreTables(String schema, String tablePrefix) {
     }
 
     /**
+     * Qualified name of the provider message to tenant table (DD-39).
+     *
+     * @since 1.4.0
+     */
+    public String providerMessage() {
+        return qualified("provider_message");
+    }
+
+    /**
      * Unqualified name for a constraint or index. PostgreSQL creates
      * indexes in the schema of their table, so these never carry the
      * schema.

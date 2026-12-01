@@ -1422,6 +1422,65 @@ public class NotificationProperties {
         @Valid
         private SesWebhook ses = new SesWebhook();
 
+        /**
+         * When {@code true}, a delivery event that a listener or the
+         * {@code DeliveryEventStore} could not handle fails the callback with
+         * HTTP 500, so the provider retries it, and the store is written with
+         * {@code DeliveryEventStore.addOrThrow}. {@code false} (the default)
+         * keeps the 1.2 behaviour: the failure is logged and the provider gets
+         * the handler's answer (DD-39).
+         *
+         * @since 1.4.0
+         */
+        private boolean failOnListenerError = false;
+
+        /**
+         * Handle each delivery callback in the tenant of the send it reports
+         * on (DD-39).
+         *
+         * @since 1.4.0
+         */
+        @Valid
+        private TenantResolution tenantResolution = new TenantResolution();
+
+        /**
+         * Tenant resolution for delivery callbacks (DD-39).
+         *
+         * @since 1.4.0
+         */
+        @Data
+        public static class TenantResolution {
+            /**
+             * Record the tenant of every send whose result carries a provider
+             * message id in the {@code ProviderMessageTenantStore}, and bind
+             * it as the current tenant while a delivery callback for that
+             * message is stored and dispatched to listeners. Off by default:
+             * callbacks run without a tenant, as in 1.3.
+             */
+            private boolean enabled = false;
+
+            /**
+             * How long the shipped stores keep a mapping. A callback that
+             * arrives later is handled without a tenant. Default one day, the
+             * {@code notification.idempotency.ttl} default; raise it when
+             * read receipts arrive days after the send.
+             */
+            @NotNull
+            private Duration ttl = Duration.ofHours(24);
+
+            /**
+             * Most mappings the in-memory store keeps; the least recently
+             * written go first. Ignored by the JDBC store.
+             */
+            @Min(value = 1, message = "webhooks tenant-resolution max-entries must be at least 1")
+            private long maxEntries = 100_000L;
+
+            @AssertTrue(message = "webhooks tenant-resolution ttl must be positive")
+            public boolean isTtlPositive() {
+                return ttl == null || ttl.isPositive();
+            }
+        }
+
         @Data
         public static class TwilioWebhook {
             private boolean enabled = false;
