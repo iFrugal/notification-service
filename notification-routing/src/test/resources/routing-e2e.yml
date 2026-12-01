@@ -1,0 +1,44 @@
+# End-to-end routing: an outbox row ORDER_SHIPPED becomes an email and a push.
+notification:
+  store:
+    type: jdbc
+  tenants:
+    shop-1:
+      channels:
+        email:
+          providers:
+            memory:
+              bean-name: memoryEmailProvider
+        push:
+          providers:
+            memory:
+              bean-name: memoryPushProvider
+  routing:
+    enabled: true
+    rules:
+      - event-type: ORDER_SHIPPED
+        max-age: PT24H
+        channels:
+          email:
+            template-id: order-shipped
+          push:
+            template-id: order-shipped
+            gates: [quiet-hours]
+      - event-type: PAYMENT_FAILED
+        mode: shadow
+        channels:
+          email:
+            template-id: payment-failed
+    events:
+      ORDER_CANCELLED:
+        enabled: false
+    dispatch:
+      interval: PT0.1S
+      owner: e2e
+    source:
+      jdbc-outbox:
+        enabled: true
+        table: app.outbox
+        start-from: earliest
+        poll-interval: PT0.1S
+        watermark-delay: PT0S
