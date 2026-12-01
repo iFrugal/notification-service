@@ -4,9 +4,11 @@ import com.lazydevs.notification.api.ratelimit.RateLimiter.RateLimitKey;
 import com.lazydevs.notification.core.config.NotificationProperties.RateLimitBandwidth;
 import com.lazydevs.notification.core.config.NotificationProperties.RateLimitOverride;
 import com.lazydevs.notification.core.config.NotificationProperties.RateLimitProperties;
+import com.lazydevs.notification.core.config.NotificationProperties.RateLimitRefill;
 import com.lazydevs.notification.core.config.NotificationProperties.RateLimitRule;
 import com.lazydevs.notification.core.config.NotificationProperties.RateLimitScope;
 import io.github.bucket4j.Bandwidth;
+import io.github.bucket4j.BandwidthBuilder;
 import io.github.bucket4j.BucketConfiguration;
 import io.github.bucket4j.ConfigurationBuilder;
 
@@ -104,19 +106,27 @@ public final class RateLimitRuleResolver {
     }
 
     /**
-     * The Bucket4j configuration for a rule: one greedy-refill band per
-     * {@link RateLimitRule#effectiveBandwidths() effective bandwidth}.
+     * The Bucket4j configuration for a rule: one band per
+     * {@link RateLimitRule#effectiveBandwidths() effective bandwidth}, refilled
+     * greedily ({@code refillGreedy}) or once per whole period
+     * ({@code refillIntervally}) as the band's {@link RateLimitRefill} says
+     * (DD-30, DD-40).
      */
     public static BucketConfiguration bucketConfiguration(RateLimitRule rule) {
         ConfigurationBuilder builder = BucketConfiguration.builder();
         for (RateLimitBandwidth band : rule.effectiveBandwidths()) {
-            // Builder API, not the deprecated Bandwidth.classic / Refill.greedy.
-            builder.addLimit(Bandwidth.builder()
-                    .capacity(band.getCapacity())
-                    .refillGreedy(band.getRefillTokens(), band.getRefillPeriod())
-                    .build());
+            builder.addLimit(bandwidth(band));
         }
         return builder.build();
+    }
+
+    /** Builder API, not the deprecated {@code Bandwidth.classic} / {@code Refill.greedy}. */
+    private static Bandwidth bandwidth(RateLimitBandwidth band) {
+        BandwidthBuilder.BandwidthBuilderRefillStage stage = Bandwidth.builder().capacity(band.getCapacity());
+        BandwidthBuilder.BandwidthBuilderBuildStage refilled = band.getRefill() == RateLimitRefill.INTERVAL
+                ? stage.refillIntervally(band.getRefillTokens(), band.getRefillPeriod())
+                : stage.refillGreedy(band.getRefillTokens(), band.getRefillPeriod());
+        return refilled.build();
     }
 
     private static boolean matches(RateLimitOverride o, RateLimitKey key) {
