@@ -39,7 +39,7 @@ All under `notification.routing`; the full list with defaults is in the [feature
 | `channels.<channel>.enabled` / `.max-attempts` | `true` / `5` | Channel switch and attempts per dispatch |
 | `events.<type>.enabled` | `true` | Event switch; brackets keep a key exact (`"[ORDER_SHIPPED]"`), and unbracketed keys still match |
 | `dispatch.*` | see the matrix | `enabled`, `interval`, `batch-size`, `lease`, `owner`, `caller-id`, `initial-delay`, `multiplier`, `max-delay`, `jitter`, `max-retry-after`, `retention`, `max-entries` |
-| `source.jdbc-outbox.*` | `enabled: false` | `table`, `columns.*`, `consumer`, `poll-interval`, `batch-size`, `lease`, `retry-backoff`, `max-retry-backoff`, `max-attempts`, `start-from`, `watermark-delay`, `event-id-prefix`, `datasource-bean-name` |
+| `source.jdbc-outbox.*` | `enabled: false` | `table`, `columns.*`, `consumer`, `poll-interval`, `batch-size`, `lease`, `retry-backoff`, `max-retry-backoff`, `max-attempts`, `start-from`, `watermark-delay`, `horizon-column`, `event-id-prefix`, `datasource-bean-name` |
 | `source.kafka.*` | `enabled: false` | `topic`, `group-id`, `concurrency`, `retry-backoff`, `max-retry-backoff`, `max-attempts` |
 
 ## New metrics
@@ -69,6 +69,9 @@ The dispatcher reads `failureType` and `retryAfter` from `NotificationResponse` 
 3. Write a `RecipientResolver` bean, and `ChannelGate` beans for your policies and preferences.
 4. Add rules, start new events in `mode: shadow`, compare the `SHADOW` rows with what your existing sender sent, then switch to `live` and remove the direct call in the same release.
 5. Keep `notification.idempotency.enabled` on (the default) with a store shared by your replicas, so a dispatch whose lease ran out mid-send is not sent twice, and keep the idempotency `failure-policy` at `RELEASE_ALL` or `RELEASE_TRANSIENT`.
+
+The outbox source requires each id to be taken by the INSERT that writes it (`DEFAULT nextval`, sequence `CACHE 1`).
+With an ORM id pool or a cached sequence, add an `xid8` column with `DEFAULT pg_current_xact_id()` and set `horizon-column`, or rows can be skipped (DD-42).
 
 The outbox source starts after the newest existing row by default (`start-from: latest`), so enabling it on a large table does not send old notifications.
 It never deletes from your outbox; keep your own retention job.

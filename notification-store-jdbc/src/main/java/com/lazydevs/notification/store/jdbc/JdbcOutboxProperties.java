@@ -72,6 +72,15 @@ public class JdbcOutboxProperties {
     /** How long an observation of the outbox ages before the watermark may pass it. */
     private Duration watermarkDelay = Duration.ofSeconds(10);
 
+    /**
+     * An {@code xid8} column of the outbox with {@code DEFAULT pg_current_xact_id()}. Strongly
+     * recommended when ids are not taken by the very INSERT that writes them (ORM pre-allocation,
+     * sequence CACHE greater than 1, a separate SELECT nextval): without it such rows can be skipped
+     * for good. When set, the watermark follows each row's writing transaction instead of its id. Use a
+     * new consumer name when switching an existing consumer to it.
+     */
+    private String horizonColumn;
+
     /** Name of the DataSource bean of the outbox's database. Blank: the store's, else the application's. */
     private String datasourceBeanName;
 
@@ -79,7 +88,10 @@ public class JdbcOutboxProperties {
     @Data
     public static class Columns {
 
-        /** {@code bigint} id taken from a sequence at insert. */
+        /**
+         * {@code bigint} id from a sequence. Without horizon-column, it must be taken by the INSERT that
+         * writes the row (DEFAULT nextval, sequence CACHE 1), or rows can be skipped.
+         */
         private String id = "id";
 
         /** Event type. */

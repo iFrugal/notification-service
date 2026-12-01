@@ -514,6 +514,7 @@ notification:
         max-attempts: 0                # 0 retries for ever
         start-from: latest             # or earliest
         watermark-delay: PT10S
+        # horizon-column: written_by   an xid8 column, DEFAULT pg_current_xact_id(); see below
         # event-id-prefix: "app.outbox:"   (the default: table name and a colon)
         # datasource-bean-name: outboxDataSource
 ```
@@ -521,6 +522,11 @@ notification:
 Its own state is in `notification_outbox_cursor` (one row per consumer: low watermark, lease owner and expiry) and `notification_outbox_processed` (rows handled or waiting out a backoff above the watermark).
 Grant the application role `SELECT` on the outbox table and `SELECT, INSERT, UPDATE, DELETE` on these two tables.
 It needs PostgreSQL 13 or later (`pg_current_xact_id`, `pg_current_snapshot`).
+
+> **Ids must be taken by the INSERT that writes them**, through `DEFAULT nextval(...)` or an identity on a sequence with `CACHE 1`.
+> Ids taken earlier (Hibernate `allocationSize` greater than 1, a sequence `CACHE` greater than 1, a separate `SELECT nextval`) can commit after the watermark passed them, and those rows are skipped for good.
+> If you cannot guarantee that, add a column `written_by xid8 NOT NULL DEFAULT pg_current_xact_id()` (indexed) and set `horizon-column: written_by`: the watermark then follows the writing transaction instead of the id (DD-42).
+> The source logs a WARN at start when the id's sequence caches more than one value and no horizon column is set.
 How it handles ids that commit out of order is in DD-42.
 
 With Micrometer, the module registers per consumer `notification.routing.outbox.lag` (seconds since the oldest unprocessed routed row was written), `notification.routing.outbox.pending` (counted up to 10,000), and the counters `notification.routing.outbox.processed`, `.retried` and `.given-up`.

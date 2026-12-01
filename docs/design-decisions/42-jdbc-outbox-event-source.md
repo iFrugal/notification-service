@@ -21,6 +21,12 @@ A time horizon ("only read rows older than five seconds") trades latency for a g
 
 ## Decision
 
+> **Requirement on the id.**
+> Without a horizon column, every id must be taken by the very `INSERT` that writes its row: a `DEFAULT nextval(...)` (or identity) on a sequence with `CACHE 1`.
+> An id taken earlier (an ORM id pool such as Hibernate's `allocationSize` greater than 1, a sequence with `CACHE` greater than 1, a separate `SELECT nextval` before the insert) can be written after the watermark has passed it, and that row is then **never read**.
+> When you cannot guarantee this, add an `xid8` column with `DEFAULT pg_current_xact_id()` and set `horizon-column` (see "Horizon column" below).
+> At start the source logs a WARN when the id's sequence caches more than one value and no horizon column is set.
+
 `JdbcOutboxEventSource` in `notification-store-jdbc`, enabled with `notification.routing.source.jdbc-outbox.enabled=true`.
 The algorithm is ported from a consumer that has run in production; only the names changed.
 
@@ -74,9 +80,33 @@ Consequences of the algorithm:
 - A long transaction, or a failing event, holds the watermark back; new events are still read and handled, but the processed set grows until it ends.
   The server's `idle_in_transaction_session_timeout` bounds that.
 
+### Horizon column
+
+The id-based horizon infers "can this id still appear" from the order in which ids and transaction ids are handed out inside one `INSERT`.
+That inference fails for ids taken before the insert, so the source offers a direct witness instead: an `xid8` column holding the transaction that wrote the row.
+
+```sql
+ALTER TABLE app.outbox ADD COLUMN written_by xid8 NOT NULL DEFAULT pg_current_xact_id();
+CREATE INDEX outbox_written_by_idx ON app.outbox (written_by);
+```
+
+With `horizon-column: written_by` the low watermark is a transaction id instead of an outbox id:
+
+- rows are read when their `written_by` is at or above the watermark and they are neither processed nor waiting out a backoff, in id order;
+- the watermark moves to the lower of the snapshot's `xmin` and the lowest `written_by` of a visible routed row without a processed mark, never backwards;
+- processed marks are pruned once their row's `written_by` is below the watermark (or the row is gone).
+
+A row that is not yet visible belongs to a transaction still running, whose id is at or above the snapshot's `xmin` and so at or above the watermark: it is read once it commits, whatever its outbox id and however the id was taken.
+No witness delay is needed.
+`start-from: latest` starts at the current `xmin`.
+The cursor's meaning changes with the setting, so switch an existing consumer by giving it a new `consumer` name.
+
 ### Failures
 
 - A row that cannot become an event (payload not a JSON object, blank type) never will: it is logged at ERROR, counted, and marked processed.
+- The backoff doubles at most 30 times before the cap applies, so an event failing for a very long time never overflows the computation.
+- A failure to write a mark (a database blip) does not stop the batch: the row is read again on a later poll.
+- An `Error` thrown by the handler (other than a `VirtualMachineError`) fails that event like an exception; it never cancels the polling.
 - A handler failure is retried for ever by default; `max-attempts` gives up after that many attempts, logs at ERROR and marks the row processed.
 - `start-from` decides where a consumer without a cursor row starts: `latest` (default; rows already in the table are not routed, so enabling routing on a large outbox does not send old notifications) or `earliest`.
 

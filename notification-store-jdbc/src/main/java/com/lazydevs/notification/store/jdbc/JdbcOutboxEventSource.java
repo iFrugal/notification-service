@@ -73,6 +73,8 @@ public class JdbcOutboxEventSource implements EventSource {
     /** Where the event type filter goes in a statement template. */
     private static final String TYPES = "{types}";
     private static final int MAX_ERROR_LENGTH = 2000;
+    /** Backoff doubles at most this many times; beyond it {@code power(2, n)} would overflow a double. */
+    static final int MAX_BACKOFF_EXPONENT = 30;
 
     private final JdbcOutboxSettings settings;
     private final JdbcClient jdbc;
@@ -98,6 +100,9 @@ public class JdbcOutboxEventSource implements EventSource {
     private final String setWatermarkSql;
     private final String pruneSql;
     private final String typeFilter;
+    private final String sequenceCacheSql;
+    /** Whether the watermark is an xid over the horizon column rather than an outbox id. */
+    private final boolean xidHorizon;
 
     private final AtomicLong processed = new AtomicLong();
     private final AtomicLong retried = new AtomicLong();
@@ -133,10 +138,23 @@ public class JdbcOutboxEventSource implements EventSource {
         String marks = tables.outboxProcessed();
         String lease = JdbcStoreSupport.nowPlusMillis("lease");
         this.lockKey = cursor + ":" + settings.consumer();
+        this.xidHorizon = settings.horizonColumn() != null;
+        String horizon = xidHorizon ? "o." + settings.horizonColumn() : null;
+        // Rows not yet settled: above the id watermark, or (with a horizon column) at or above the xid watermark.
+        String above = xidHorizon ? horizon + " >= CAST(CAST(:watermark AS TEXT) AS xid8)" : id + " > :watermark";
+        String latest = xidHorizon ? "CAST(CAST(pg_snapshot_xmin(pg_current_snapshot()) AS TEXT) AS BIGINT)"
+                : "(SELECT COALESCE(max(" + settings.idColumn() + "), 0) FROM " + outbox + ")";
 
         this.ensureCursorSql = "INSERT INTO " + cursor + " (consumer, low_watermark, updated_at) VALUES (:consumer,"
-                + " CASE WHEN :latest THEN (SELECT COALESCE(max(" + settings.idColumn() + "), 0) FROM " + outbox
-                + ") ELSE 0 END, now()) ON CONFLICT (consumer) DO NOTHING";
+                + " CASE WHEN :latest THEN " + latest + " ELSE 0 END, now()) ON CONFLICT (consumer) DO NOTHING";
+        // The sequence behind the id: owned by the column (serial, identity) or named in its default.
+        this.sequenceCacheSql = "SELECT max(s.seqcache) FROM pg_sequence s"
+                + " WHERE s.seqrelid = to_regclass(pg_get_serial_sequence(:table, :column))"
+                + " OR s.seqrelid IN (SELECT dep.refobjid FROM pg_attrdef d"
+                + " JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum"
+                + " JOIN pg_depend dep ON dep.classid = 'pg_attrdef'::regclass AND dep.objid = d.oid"
+                + " AND dep.refclassid = 'pg_class'::regclass"
+                + " WHERE d.adrelid = to_regclass(:table) AND a.attname = lower(:column))";
         // Before anything takes a row lock (which would give the transaction an id of its own): the newest
         // committed id and the snapshot's xmin, then the transaction's own id, assigned after that snapshot.
         this.snapshotSql = "SELECT COALESCE((SELECT max(" + settings.idColumn() + ") FROM " + outbox + "), 0)"
@@ -159,12 +177,12 @@ public class JdbcOutboxEventSource implements EventSource {
                 + optionalColumn(settings.keyColumn()) + " AS entity_key, "
                 + optionalColumn(settings.tenantColumn()) + " AS tenant, CAST(o." + settings.payloadColumn()
                 + " AS TEXT) AS payload, o." + settings.createdAtColumn() + " AS created_at FROM " + outbox + " o"
-                + " WHERE " + id + " > :watermark" + TYPES + notDone + " ORDER BY " + id + " LIMIT :limit";
+                + " WHERE " + above + TYPES + notDone + " ORDER BY " + id + " LIMIT :limit";
         this.lagSql = "SELECT count(*) FILTER (WHERE NOT s.done) AS pending,"
                 + " (EXTRACT(EPOCH FROM now() - min(s.created_at) FILTER (WHERE NOT s.done)) * 1000)::bigint"
                 + " AS oldest_ms FROM (SELECT o." + settings.createdAtColumn() + " AS created_at,"
                 + " EXISTS (SELECT 1 FROM " + marks + " p WHERE p.consumer = :consumer AND p.outbox_id = " + id
-                + " AND p.processed_at IS NOT NULL) AS done FROM " + outbox + " o WHERE " + id + " > :watermark"
+                + " AND p.processed_at IS NOT NULL) AS done FROM " + outbox + " o WHERE " + above
                 + TYPES + " ORDER BY " + id + " LIMIT " + LAG_SCAN_CAP + ") s";
         this.markProcessedSql = "INSERT INTO " + marks + " (consumer, outbox_id, processed_at, attempts)"
                 + " VALUES (:consumer, :outboxId, now(), 1) ON CONFLICT (consumer, outbox_id) DO UPDATE"
@@ -172,17 +190,22 @@ public class JdbcOutboxEventSource implements EventSource {
         this.markFailedSql = "INSERT INTO " + marks + " (consumer, outbox_id, attempts, next_attempt_at, last_error)"
                 + " VALUES (:consumer, :outboxId, 1, now() + (:base * INTERVAL '1 millisecond'), :error)"
                 + " ON CONFLICT (consumer, outbox_id) DO UPDATE SET attempts = " + marks + ".attempts + 1,"
-                + " next_attempt_at = now() + (LEAST(:base * power(2, " + marks + ".attempts), :max)"
+                + " next_attempt_at = now() + (LEAST(:base * power(2, LEAST(" + marks + ".attempts, "
+                + MAX_BACKOFF_EXPONENT + ")), :max)"
                 + " * INTERVAL '1 millisecond'), last_error = EXCLUDED.last_error RETURNING attempts";
         this.giveUpSql = "UPDATE " + marks + " SET processed_at = now(), next_attempt_at = NULL"
                 + " WHERE consumer = :consumer AND outbox_id = :outboxId";
         this.advanceCursorSql = "SELECT low_watermark FROM " + cursor
                 + " WHERE consumer = :consumer AND lease_owner = :owner FOR UPDATE";
-        this.lowestUnprocessedSql = "SELECT " + id + " AS id FROM " + outbox + " o WHERE " + id + " > :watermark"
-                + TYPES + notProcessed + " ORDER BY " + id + " LIMIT 1";
+        String order = xidHorizon ? horizon : id;
+        this.lowestUnprocessedSql = "SELECT CAST(" + order + " AS TEXT) AS id FROM " + outbox + " o WHERE " + above
+                + TYPES + notProcessed + " ORDER BY " + order + " LIMIT 1";
         this.setWatermarkSql = "UPDATE " + cursor + " SET low_watermark = :watermark, updated_at = now()"
                 + " WHERE consumer = :consumer";
-        this.pruneSql = "DELETE FROM " + marks + " WHERE consumer = :consumer AND outbox_id <= :watermark";
+        this.pruneSql = xidHorizon
+                ? "DELETE FROM " + marks + " p WHERE p.consumer = :consumer AND NOT EXISTS (SELECT 1 FROM " + outbox
+                        + " o WHERE " + id + " = p.outbox_id AND " + above + ")"
+                : "DELETE FROM " + marks + " WHERE consumer = :consumer AND outbox_id <= :watermark";
     }
 
     private static String optionalColumn(String column) {
@@ -246,6 +269,33 @@ public class JdbcOutboxEventSource implements EventSource {
                 .param("consumer", settings.consumer())
                 .param("latest", settings.startFrom() == JdbcOutboxSettings.StartFrom.LATEST)
                 .update();
+        if (!xidHorizon) {
+            warnIfIdsMayCommitOutOfOrder();
+        }
+    }
+
+    /**
+     * Without a horizon column the watermark assumes each id is taken by the {@code INSERT} that writes
+     * it. A sequence that hands out cached blocks breaks that: an id can be taken long before it is
+     * written, and a row written after the watermark passed its id is never read (DD-42).
+     */
+    private void warnIfIdsMayCommitOutOfOrder() {
+        try {
+            Long cache = jdbc.sql(sequenceCacheSql)
+                    .param("table", settings.table())
+                    .param("column", settings.idColumn())
+                    .query(Long.class).list().stream().filter(Objects::nonNull).findFirst().orElse(null);
+            if (cache != null && cache > 1) {
+                log.warn("The sequence behind {}.{} caches {} values per session: ids can be taken long before"
+                                + " the row is written, and the outbox source may then skip rows for good. Add an"
+                                + " xid8 column with DEFAULT pg_current_xact_id() and set"
+                                + " notification.routing.source.jdbc-outbox.horizon-column (DD-42).",
+                        settings.table(), settings.idColumn(), cache);
+            }
+        } catch (RuntimeException e) {
+            log.debug("Could not read the sequence of {}.{}: {}", settings.table(), settings.idColumn(),
+                    e.toString());
+        }
     }
 
     private void pollLoop() {
@@ -255,7 +305,9 @@ public class JdbcOutboxEventSource implements EventSource {
             do {
                 read = pollOnce(handler);
             } while (running && read >= settings.batchSize());
-        } catch (RuntimeException e) {
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) { // NOSONAR - an escaping Error would cancel every later poll
             log.warn("Outbox poll of {} failed; retrying next poll: {}", settings.consumer(),
                     PiiMasking.redact(e.toString()));
         }
@@ -284,7 +336,8 @@ public class JdbcOutboxEventSource implements EventSource {
                 return claim.rows().size();
             }
         }
-        transactions.executeWithoutResult(status -> advance(types, horizonSafe));
+        long safe = xidHorizon ? claim.xmin() : horizonSafe;
+        transactions.executeWithoutResult(status -> advance(types, safe));
         return claim.rows().size();
     }
 
@@ -354,24 +407,40 @@ public class JdbcOutboxEventSource implements EventSource {
             log.error("Outbox row {} of {} is not a readable event and is skipped: {}", row.id(), settings.table(),
                     PiiMasking.redact(e.getMessage()));
             givenUp.incrementAndGet();
-            return mark(row.id(), null);
+            return markSafely(row.id(), null);
         }
         try (MDC.MDCCloseable _ = MDC.putCloseable("eventId", event.id());
              MDC.MDCCloseable _ = MDC.putCloseable("tenantId", event.tenantId())) {
             try {
                 eventHandler.handle(event);
-            } catch (Exception e) {
+            } catch (VirtualMachineError e) {
+                throw e;
+            } catch (Throwable e) { // NOSONAR - an Error of one event (NoClassDefFoundError) fails that event only
                 if (e instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
                 }
-                return mark(row.id(), e);
+                return markSafely(row.id(), e);
             }
-            return mark(row.id(), null);
+            return markSafely(row.id(), null);
+        }
+    }
+
+    /**
+     * {@link #mark}, but a failure to write the mark does not stop the batch: the row is simply read
+     * again on a later poll, which the idempotent handler tolerates.
+     */
+    private boolean markSafely(long outboxId, Throwable failure) {
+        try {
+            return mark(outboxId, failure);
+        } catch (RuntimeException e) {
+            log.warn("Could not record the outcome of outbox event {} of {}; it is read again later: {}", outboxId,
+                    settings.table(), PiiMasking.redact(e.toString()));
+            return true;
         }
     }
 
     /** Mark one row processed ({@code failure == null}) or failed, renewing the lease in the same transaction. */
-    private boolean mark(long outboxId, Exception failure) {
+    private boolean mark(long outboxId, Throwable failure) {
         Boolean held = transactions.execute(status -> {
             int renewed = jdbc.sql(renewLeaseSql).param("consumer", settings.consumer())
                     .param("owner", settings.owner()).param("lease", settings.lease().toMillis()).update();
@@ -419,8 +488,15 @@ public class JdbcOutboxEventSource implements EventSource {
                 : typed(lowestUnprocessedSql, types)
                 .param("watermark", previous)
                 .param("consumer", settings.consumer())
-                .query(Long.class).optional().orElse(null);
-        long next = XidHorizon.nextWatermark(previous, horizonSafe, lowest);
+                .query(String.class).optional().map(Long::parseLong).orElse(null);
+        long next;
+        if (xidHorizon) {
+            // Inclusive: rows at or above the watermark xid are still read. Every row of a transaction
+            // below the snapshot's xmin is visible now or never will be, whatever its id.
+            next = Math.max(previous, lowest == null ? horizonSafe : Math.min(horizonSafe, lowest));
+        } else {
+            next = XidHorizon.nextWatermark(previous, horizonSafe, lowest);
+        }
         if (next != previous) {
             jdbc.sql(setWatermarkSql).param("watermark", next).param("consumer", settings.consumer()).update();
         }
@@ -441,7 +517,7 @@ public class JdbcOutboxEventSource implements EventSource {
                 payload == null ? Map.of() : new LinkedHashMap<>(payload));
     }
 
-    private static String error(Exception failure) {
+    private static String error(Throwable failure) {
         String text = PiiMasking.redact(failure.toString());
         return text.length() <= MAX_ERROR_LENGTH ? text : text.substring(0, MAX_ERROR_LENGTH);
     }

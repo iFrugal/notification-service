@@ -67,6 +67,19 @@ class JdbcOutboxEventSourceIT {
                     payload    JSONB       NOT NULL,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )""").update();
+        // Ids handed out in blocks, as an ORM with allocationSize > 1 does; the xid8 column
+        // records the transaction that wrote each row.
+        jdbc.sql("CREATE SEQUENCE app.preallocated_seq CACHE 50").update();
+        jdbc.sql("""
+                CREATE TABLE app.preallocated_outbox (
+                    id         BIGINT      PRIMARY KEY DEFAULT nextval('app.preallocated_seq'),
+                    tenant_id  TEXT,
+                    event_type TEXT        NOT NULL,
+                    event_key  TEXT,
+                    payload    JSONB       NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    written_by XID8        NOT NULL DEFAULT pg_current_xact_id()
+                )""").update();
     }
 
     @AfterAll
@@ -78,6 +91,7 @@ class JdbcOutboxEventSourceIT {
     @BeforeEach
     void setUp() {
         jdbc.sql("TRUNCATE app.outbox RESTART IDENTITY").update();
+        jdbc.sql("TRUNCATE app.preallocated_outbox").update();
         jdbc.sql("TRUNCATE " + TABLES.outboxCursor() + ", " + TABLES.outboxProcessed()).update();
     }
 
@@ -85,7 +99,7 @@ class JdbcOutboxEventSourceIT {
         return new JdbcOutboxSettings(OUTBOX, "id", "event_type", "event_key", "tenant_id", "payload",
                 "created_at", "notifications", owner, Duration.ofMillis(50), batchSize, Duration.ofSeconds(30),
                 retryBackoff, Duration.ofMinutes(5), maxAttempts, "outbox:",
-                JdbcOutboxSettings.StartFrom.EARLIEST, Duration.ZERO);
+                JdbcOutboxSettings.StartFrom.EARLIEST, Duration.ZERO, null);
     }
 
     private static JdbcOutboxEventSource source(String owner) {
@@ -385,7 +399,7 @@ class JdbcOutboxEventSourceIT {
                 base.typeColumn(), base.keyColumn(), base.tenantColumn(), base.payloadColumn(),
                 base.createdAtColumn(), base.consumer(), base.owner(), base.pollInterval(), base.batchSize(),
                 base.lease(), base.retryBackoff(), base.maxRetryBackoff(), base.maxAttempts(), base.eventIdPrefix(),
-                JdbcOutboxSettings.StartFrom.LATEST, base.watermarkDelay()));
+                JdbcOutboxSettings.StartFrom.LATEST, base.watermarkDelay(), null));
         insert("ORDER_SHIPPED", null, "{}");
 
         source.pollOnce(collect);
@@ -405,5 +419,132 @@ class JdbcOutboxEventSourceIT {
         }
         assertThat(jdbc.sql("SELECT lease_owner IS NULL FROM " + TABLES.outboxCursor()).query(Boolean.class).single())
                 .isTrue();
+    }
+
+    // ------------------------------------------------------------------ review findings
+
+    private static JdbcOutboxSettings horizonSettings(String table, String horizonColumn) {
+        return new JdbcOutboxSettings(table, "id", "event_type", "event_key", "tenant_id", "payload",
+                "created_at", "notifications", "a", Duration.ofMillis(50), 100, Duration.ofSeconds(30),
+                Duration.ofMinutes(1), Duration.ofMinutes(5), 0, "outbox:", JdbcOutboxSettings.StartFrom.EARLIEST,
+                Duration.ZERO, horizonColumn);
+    }
+
+    @Test
+    void horizonColumn_deliversPreallocatedIdsThatCommitAfterHigherOnes_exactlyOnce() {
+        JdbcOutboxEventSource source = source(horizonSettings("app.preallocated_outbox", "written_by"));
+        // An id taken long before its row is written, as by an ORM id pool.
+        long early = jdbc.sql("SELECT nextval('app.preallocated_seq')").query(Long.class).single();
+        long later = early + 1;
+        jdbc.sql("INSERT INTO app.preallocated_outbox (id, event_type, payload) VALUES (:id, 'ORDER_SHIPPED',"
+                + " '{}')").param("id", later).update();
+
+        for (int i = 0; i < 4; i++) {
+            source.pollOnce(collect);
+        }
+        assertThat(handledIds()).containsExactly("outbox:" + later);
+
+        // Now the pre-allocated id is written, below everything already handled.
+        jdbc.sql("INSERT INTO app.preallocated_outbox (id, event_type, payload) VALUES (:id, 'ORDER_SHIPPED',"
+                + " '{}')").param("id", early).update();
+        for (int i = 0; i < 4; i++) {
+            source.pollOnce(collect);
+        }
+
+        assertThat(handledIds()).containsExactly("outbox:" + later, "outbox:" + early);
+        assertThat(marks()).isZero();
+    }
+
+    @Test
+    void horizonColumn_holdsTheWatermarkForAnOpenTransaction_andDeliversItsRowOnCommit() throws Exception {
+        JdbcOutboxEventSource source = source(horizonSettings("app.preallocated_outbox", "written_by"));
+        try (Connection open = dataSource.getConnection()) {
+            open.setAutoCommit(false);
+            try (PreparedStatement insert = open.prepareStatement("INSERT INTO app.preallocated_outbox"
+                    + " (event_type, payload) VALUES ('ORDER_SHIPPED', '{\"n\": 1}')")) {
+                insert.executeUpdate();
+            }
+            jdbc.sql("INSERT INTO app.preallocated_outbox (event_type, payload) VALUES ('ORDER_SHIPPED', '{}')")
+                    .update();
+            for (int i = 0; i < 3; i++) {
+                source.pollOnce(collect);
+            }
+            assertThat(handled).hasSize(1);
+            open.commit();
+        }
+        for (int i = 0; i < 3; i++) {
+            source.pollOnce(collect);
+        }
+        assertThat(handled).hasSize(2);
+        assertThat(new HashSet<>(handledIds())).hasSize(2);
+    }
+
+    @Test
+    void cachedSequenceWithoutHorizonColumn_warnsAtStart() {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(JdbcOutboxEventSource.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            source(horizonSettings("app.preallocated_outbox", null));
+            source(horizonSettings("app.outbox", null));
+            source(horizonSettings("app.preallocated_outbox", "written_by"));
+        } finally {
+            logger.detachAppender(appender);
+        }
+        assertThat(appender.list).filteredOn(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+                .singleElement().extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .asString().contains("app.preallocated_outbox.id caches 50 values").contains("horizon-column");
+    }
+
+    @Test
+    void manyFailedAttempts_doNotOverflowTheBackoff_andTheBatchGoesOn() {
+        insert("ORDER_SHIPPED", null, "{\"n\": 1}");
+        insert("ORDER_SHIPPED", null, "{\"n\": 2}");
+        jdbc.sql("INSERT INTO " + TABLES.outboxProcessed() + " (consumer, outbox_id, attempts, next_attempt_at)"
+                + " VALUES ('notifications', 1, 5000, now() - INTERVAL '1 second')").update();
+        EventHandler firstFails = event -> {
+            if (event.id().equals("outbox:1")) {
+                throw new IllegalStateException("still down");
+            }
+            handled.add(event);
+        };
+        JdbcOutboxEventSource source = source(settings("a", 100, Duration.ofSeconds(1), 0));
+
+        assertThat(source.pollOnce(firstFails)).isEqualTo(2);
+
+        assertThat(handledIds()).containsExactly("outbox:2");
+        assertThat(jdbc.sql("SELECT attempts FROM " + TABLES.outboxProcessed() + " WHERE outbox_id = 1")
+                .query(Integer.class).single()).isEqualTo(5001);
+        assertThat(delaySecondsOf(1)).isBetween(290.0, 300.5);
+    }
+
+    private static double delaySecondsOf(long outboxId) {
+        return jdbc.sql("SELECT EXTRACT(EPOCH FROM next_attempt_at - now()) FROM " + TABLES.outboxProcessed()
+                + " WHERE outbox_id = :id").param("id", outboxId).query(Double.class).single();
+    }
+
+    @Test
+    void anErrorFromTheHandler_failsThatEventOnly_andLaterPollsKeepRunning() {
+        AtomicInteger calls = new AtomicInteger();
+        EventHandler linkageTrouble = event -> {
+            if (event.id().equals("outbox:1") && calls.getAndIncrement() == 0) {
+                throw new NoClassDefFoundError("com/example/Missing");
+            }
+            handled.add(event);
+        };
+        JdbcOutboxEventSource source = source(settings("a", 100, Duration.ofMillis(200), 0));
+        source.start(linkageTrouble);
+        try {
+            insert("ORDER_SHIPPED", null, "{}");
+            await().atMost(Duration.ofSeconds(10)).until(() -> calls.get() >= 1);
+            insert("ORDER_SHIPPED", null, "{}");
+            await().atMost(Duration.ofSeconds(10)).until(() -> handled.size() == 2);
+        } finally {
+            source.stop();
+        }
+        assertThat(handledIds()).containsExactlyInAnyOrder("outbox:1", "outbox:2");
     }
 }

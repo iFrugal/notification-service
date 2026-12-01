@@ -10,7 +10,11 @@ import java.util.regex.Pattern;
  * be schema-qualified); anything else is refused at startup.
  *
  * @param table           the host's outbox table, optionally {@code schema.table}
- * @param idColumn        {@code bigint} id, increasing at insert (a sequence); commits may be out of order
+ * @param idColumn        {@code bigint} id from a sequence; commits may be out of order. Without
+ *                        {@code horizonColumn} each id must be taken by the {@code INSERT} that writes it
+ *                        ({@code DEFAULT nextval}, sequence {@code CACHE 1}); ids taken earlier (ORM
+ *                        pre-allocation, a separate {@code SELECT nextval}, a cached sequence) can be
+ *                        written after the watermark passed them and are then never read
  * @param typeColumn      the event type
  * @param keyColumn       the entity key, or {@code null} when the table has none
  * @param tenantColumn    the tenant, or {@code null} when the table has none
@@ -27,7 +31,11 @@ import java.util.regex.Pattern;
  *                        processed); 0 retries for ever
  * @param eventIdPrefix   event id = prefix + row id, so ids are unique across sources
  * @param startFrom       where a new consumer starts
- * @param watermarkDelay  how long an observation ages before the watermark may pass it
+ * @param watermarkDelay  how long an observation ages before the watermark may pass it (without
+ *                        {@code horizonColumn})
+ * @param horizonColumn   an {@code xid8} column with {@code DEFAULT pg_current_xact_id()}, or {@code null}.
+ *                        When set, the watermark follows the writing transaction of each row instead of
+ *                        its id, so ids may be taken in any way and at any time
  */
 public record JdbcOutboxSettings(
         String table,
@@ -47,7 +55,8 @@ public record JdbcOutboxSettings(
         int maxAttempts,
         String eventIdPrefix,
         StartFrom startFrom,
-        Duration watermarkDelay) {
+        Duration watermarkDelay,
+        String horizonColumn) {
 
     /** Where a consumer without a cursor row starts. */
     public enum StartFrom {
@@ -73,6 +82,7 @@ public record JdbcOutboxSettings(
         tenantColumn = column(tenantColumn, "tenant-column", true);
         payloadColumn = column(payloadColumn, "payload-column", false);
         createdAtColumn = column(createdAtColumn, "created-at-column", false);
+        horizonColumn = column(horizonColumn, "horizon-column", true);
         if (consumer == null || consumer.isBlank()) {
             throw new IllegalArgumentException(PREFIX + "consumer must not be blank");
         }

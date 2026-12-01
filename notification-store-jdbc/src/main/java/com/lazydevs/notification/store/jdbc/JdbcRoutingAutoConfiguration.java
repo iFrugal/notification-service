@@ -8,7 +8,6 @@ import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -41,7 +40,8 @@ import java.util.UUID;
  * @since 1.5.0
  */
 @AutoConfiguration(
-        afterName = "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
+        afterName = {"org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
+                "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"},
         beforeName = "com.lazydevs.notification.routing.config.NotificationRoutingAutoConfiguration")
 @ConditionalOnClass({JdbcClient.class, DispatchStore.class})
 @ConditionalOnBooleanProperty("notification.routing.enabled")
@@ -79,7 +79,7 @@ public class JdbcRoutingAutoConfiguration {
         return new JdbcOutboxSettings(p.getTable(), c.getId(), c.getType(), c.getKey(), c.getTenant(),
                 c.getPayload(), c.getCreatedAt(), p.getConsumer(), owner(p.getOwner()), p.getPollInterval(),
                 p.getBatchSize(), p.getLease(), p.getRetryBackoff(), p.getMaxRetryBackoff(), p.getMaxAttempts(),
-                p.getEventIdPrefix(), p.getStartFrom(), p.getWatermarkDelay());
+                p.getEventIdPrefix(), p.getStartFrom(), p.getWatermarkDelay(), p.getHorizonColumn());
     }
 
     static String owner(String configured) {
@@ -102,8 +102,11 @@ public class JdbcRoutingAutoConfiguration {
     @ConditionalOnClass(MeterRegistry.class)
     static class OutboxMetricsConfiguration {
 
+        /**
+         * No {@code @ConditionalOnBean(MeterRegistry)}: the registry may be defined by an
+         * auto-configuration processed later; the binder looks it up once every singleton exists.
+         */
         @Bean
-        @ConditionalOnBean(MeterRegistry.class)
         SmartInitializingSingleton jdbcOutboxMetricsBinder(ObjectProvider<MeterRegistry> registry,
                                                            ObjectProvider<JdbcOutboxEventSource> sources) {
             return () -> {

@@ -1185,6 +1185,7 @@ spring:
 | `notification.routing.source.jdbc-outbox.max-attempts` | `0` | Give a failing event up after this many attempts; 0 never |
 | `notification.routing.source.jdbc-outbox.start-from` | `latest` | Where a new consumer starts: `latest` or `earliest` |
 | `notification.routing.source.jdbc-outbox.watermark-delay` | `PT10S` | Age of an observation before the watermark may pass it |
+| `notification.routing.source.jdbc-outbox.horizon-column` | none | An `xid8` column with `DEFAULT pg_current_xact_id()`; required for correctness when ids are not taken by the INSERT itself (ORM id pools, cached sequences) |
 | `notification.routing.source.jdbc-outbox.event-id-prefix` | table name + `:` | Event id = prefix + row id |
 | `notification.routing.source.kafka.enabled` | `false` | Read events from Kafka |
 | `notification.routing.source.kafka.topic` | `notification-events` | Topic of the events |
