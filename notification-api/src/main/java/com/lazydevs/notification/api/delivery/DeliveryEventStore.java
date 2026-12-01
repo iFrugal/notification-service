@@ -34,6 +34,27 @@ public interface DeliveryEventStore extends DeliveryEventListener {
     void add(DeliveryEvent event);
 
     /**
+     * Persist a single event and report a failure to the caller (DD-39).
+     *
+     * <p>Used where a lost event must not go unnoticed, for example by the
+     * webhook dispatcher with {@code notification.webhooks.fail-on-listener-error=true},
+     * so the provider gets a 5xx and retries the callback. An event the store
+     * already holds (a provider retry with the same
+     * {@link DeliveryEvent#providerEventId()}) is not an error.
+     *
+     * <p>The default delegates to {@link #add(DeliveryEvent)}, so a store that
+     * does not override it keeps its never-throw behaviour. The shipped
+     * in-memory, Redis and JDBC stores override it.
+     *
+     * @param event the event, never {@code null}
+     * @throws DeliveryEventStoreException when the event could not be recorded
+     * @since 1.4.0
+     */
+    default void addOrThrow(DeliveryEvent event) {
+        add(event);
+    }
+
+    /**
      * Bridge to the {@link DeliveryEventListener} seam: the webhook
      * controller dispatches to listeners; this default makes "be a
      * listener" the trivial case of "be a store." Implementations

@@ -21,8 +21,11 @@ import java.util.Map;
  * <ul>
  *   <li>{@code PROCESSING} - received and claimed, the send is under way;</li>
  *   <li>{@code SENT} - the provider accepted it ({@link #sentAt});</li>
- *   <li>{@link #deliveryStatus} {@code DELIVERED} (or a bounce) - a provider
- *       callback arrived ({@link #deliveredAt} for a delivery);</li>
+ *   <li>{@link #deliveryStatus} {@code SENT}, {@code DELIVERED}, {@code READ}
+ *       (or a bounce) - a provider callback arrived ({@link #providerSentAt},
+ *       {@link #deliveredAt}, {@link #readAt}). The status never moves
+ *       backwards: a failure event does not replace {@code DELIVERED} or
+ *       {@code READ} (DD-39);</li>
  *   <li>{@code FAILED} or {@code REJECTED} - with {@link #failureType},
  *       {@link #errorCode} and {@link #failedAt}; error code
  *       {@code IN_PROGRESS_TIMEOUT} with failure type {@code AMBIGUOUS} for a
@@ -57,6 +60,14 @@ import java.util.Map;
  *                          {@code BOUNCED}); {@code null} when none arrived.
  *                          Text, not an enum, so new statuses need no change here.
  * @param deliveryStatusAt  timestamp of that delivery event
+ * @param providerSentAt    when the provider first reported the message as
+ *                          handed on ({@code SENT} delivery event, the earliest
+ *                          one); {@code null} when no such event arrived.
+ *                          Distinct from {@link #sentAt}, the time the provider
+ *                          accepted the send request (since 1.4.0)
+ * @param readAt            when the recipient first read the message (the
+ *                          earliest {@code READ} delivery event); {@code null}
+ *                          when none arrived (since 1.4.0)
  * @since 1.2.1
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -83,9 +94,29 @@ public record NotificationView(
         Instant failedAt,
         Instant updatedAt,
         String deliveryStatus,
-        Instant deliveryStatusAt) {
+        Instant deliveryStatusAt,
+        Instant providerSentAt,
+        Instant readAt) {
 
     public NotificationView {
         metadata = metadata == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(metadata));
+    }
+
+    /**
+     * The 1.2.1 to 1.3.x constructor: {@link #providerSentAt} and
+     * {@link #readAt} are {@code null}.
+     */
+    @SuppressWarnings("java:S107") // mirrors the record's components
+    public NotificationView(String requestId, String tenantId, String callerId, String idempotencyKey,
+                            String correlationId, Channel channel, String notificationType, String provider,
+                            String templateId, Integer recipientCount, Map<String, String> metadata,
+                            NotificationStatus status, FailureType failureType, String errorCode,
+                            String errorMessage, String providerMessageId, Instant receivedAt, Instant sentAt,
+                            Instant deliveredAt, Instant failedAt, Instant updatedAt, String deliveryStatus,
+                            Instant deliveryStatusAt) {
+        this(requestId, tenantId, callerId, idempotencyKey, correlationId, channel, notificationType, provider,
+                templateId, recipientCount, metadata, status, failureType, errorCode, errorMessage,
+                providerMessageId, receivedAt, sentAt, deliveredAt, failedAt, updatedAt, deliveryStatus,
+                deliveryStatusAt, null, null);
     }
 }

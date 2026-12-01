@@ -1,6 +1,7 @@
 package com.lazydevs.notification.core.service;
 
 import com.lazydevs.notification.api.delivery.DeliveryEventStore;
+import com.lazydevs.notification.api.delivery.ProviderMessageTenantStore;
 import com.lazydevs.notification.api.guard.RecipientGuard;
 import com.lazydevs.notification.api.idempotency.IdempotencyReleasePolicy;
 import com.lazydevs.notification.api.util.MessageScrubber;
@@ -31,13 +32,18 @@ import java.util.Objects;
  * @param pushTargets     resolves push recipients that address a user into the
  *                        user's device tokens (DD-37); {@code null} means
  *                        {@link PushTargetExpansion#disabled()} (since 1.2.3)
+ * @param providerMessageTenants records the tenant of every send whose result
+ *                        carries a provider message id, for webhook tenant
+ *                        resolution (DD-39); {@code null} records nothing
+ *                        (since 1.4.0)
  * @since 1.2.1
  */
 public record NotificationServiceExtensions(MessageScrubber messageScrubber, Clock clock,
                                             DeliveryEventStore deliveryEvents, RecipientGuard recipientGuard,
                                             IdempotencyReleasePolicy releasePolicy,
                                             List<ChannelContentRenderer> renderers,
-                                            PushTargetExpansion pushTargets) {
+                                            PushTargetExpansion pushTargets,
+                                            ProviderMessageTenantStore providerMessageTenants) {
 
     public NotificationServiceExtensions {
         Objects.requireNonNull(messageScrubber, "messageScrubber");
@@ -45,6 +51,19 @@ public record NotificationServiceExtensions(MessageScrubber messageScrubber, Clo
         recipientGuard = recipientGuard == null ? RecipientGuard.allowAll() : recipientGuard;
         renderers = renderers == null ? List.of() : renderers.stream().filter(Objects::nonNull).toList();
         pushTargets = pushTargets == null ? PushTargetExpansion.disabled() : pushTargets;
+    }
+
+    /**
+     * The 1.2.3 constructor: no provider message tenants are recorded.
+     *
+     * @since 1.2.3
+     */
+    public NotificationServiceExtensions(MessageScrubber messageScrubber, Clock clock,
+                                         DeliveryEventStore deliveryEvents, RecipientGuard recipientGuard,
+                                         IdempotencyReleasePolicy releasePolicy,
+                                         List<ChannelContentRenderer> renderers,
+                                         PushTargetExpansion pushTargets) {
+        this(messageScrubber, clock, deliveryEvents, recipientGuard, releasePolicy, renderers, pushTargets, null);
     }
 
     /**
@@ -75,7 +94,7 @@ public record NotificationServiceExtensions(MessageScrubber messageScrubber, Clo
      */
     public NotificationServiceExtensions withRenderers(List<ChannelContentRenderer> channelRenderers) {
         return new NotificationServiceExtensions(messageScrubber, clock, deliveryEvents, recipientGuard,
-                releasePolicy, channelRenderers, pushTargets);
+                releasePolicy, channelRenderers, pushTargets, providerMessageTenants);
     }
 
     /**
@@ -85,7 +104,18 @@ public record NotificationServiceExtensions(MessageScrubber messageScrubber, Clo
      */
     public NotificationServiceExtensions withPushTargets(PushTargetExpansion expansion) {
         return new NotificationServiceExtensions(messageScrubber, clock, deliveryEvents, recipientGuard,
-                releasePolicy, renderers, expansion);
+                releasePolicy, renderers, expansion, providerMessageTenants);
+    }
+
+    /**
+     * @param store records provider message tenants for webhook tenant resolution;
+     *              {@code null} records nothing
+     * @return these extensions with {@code store} in place of the current one
+     * @since 1.4.0
+     */
+    public NotificationServiceExtensions withProviderMessageTenants(ProviderMessageTenantStore store) {
+        return new NotificationServiceExtensions(messageScrubber, clock, deliveryEvents, recipientGuard,
+                releasePolicy, renderers, pushTargets, store);
     }
 
     /**

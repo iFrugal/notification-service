@@ -36,7 +36,7 @@ class JdbcStoreSchemaTest {
     void customPrefixAndSchemaQualifyTablesButNotIndexNames() {
         JdbcStoreSchema schema = JdbcStoreSchema.postgresql("ns_", "notify");
 
-        assertThat(schema.statements()).hasSize(23);
+        assertThat(schema.statements()).hasSize(25);
         assertThat(schema.ddl())
                 .contains("CREATE TABLE IF NOT EXISTS notify.ns_idempotency (")
                 .contains("CREATE TABLE IF NOT EXISTS notify.ns_dead_letter (")
@@ -55,8 +55,13 @@ class JdbcStoreSchemaTest {
                         + " ON notify.ns_template_version (tenant_key, channel, template_id, locale)"
                         + " WHERE status = 'PUBLISHED'")
                 .contains("CREATE INDEX IF NOT EXISTS ns_template_event_key_idx ON notify.ns_template_event")
+                .contains("CREATE TABLE IF NOT EXISTS notify.ns_provider_message (")
+                .contains("CONSTRAINT ns_provider_message_pk PRIMARY KEY (provider_name, provider_message_id)")
+                .contains("CREATE INDEX IF NOT EXISTS ns_provider_message_expires_at_idx"
+                        + " ON notify.ns_provider_message (expires_at)")
                 .doesNotContainPattern(
-                        "notification_(idempotency|dead_letter|delivery_event|audit|push_device|template)")
+                        "notification_(idempotency|dead_letter|delivery_event|audit|push_device|template"
+                                + "|provider_message)")
                 .doesNotContain("notify.ns_dead_letter_expires_at_idx");
     }
 

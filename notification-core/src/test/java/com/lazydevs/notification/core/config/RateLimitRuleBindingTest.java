@@ -1,6 +1,7 @@
 package com.lazydevs.notification.core.config;
 
 import com.lazydevs.notification.core.config.NotificationProperties.RateLimitBandwidth;
+import com.lazydevs.notification.core.config.NotificationProperties.RateLimitRefill;
 import com.lazydevs.notification.core.config.NotificationProperties.RateLimitScope;
 import jakarta.validation.Validation;
 import jakarta.validation.ValidatorFactory;
@@ -96,6 +97,42 @@ class RateLimitRuleBindingTest {
                 .isInstanceOf(BindException.class)
                 .rootCause()
                 .hasMessageContaining("sets both 'bandwidths' and 'capacity'/'refill-tokens'/'refill-period'");
+    }
+
+    @Test
+    void refill_bindsPerBandAndOnTheSingleBandRule_defaultGreedy() {
+        NotificationProperties properties = bind(Map.ofEntries(
+                Map.entry("notification.rate-limit.default-rule.bandwidths[0].capacity", "10"),
+                Map.entry("notification.rate-limit.default-rule.bandwidths[0].refill-tokens", "10"),
+                Map.entry("notification.rate-limit.default-rule.bandwidths[0].refill-period", "1m"),
+                Map.entry("notification.rate-limit.default-rule.bandwidths[0].refill", "interval"),
+                Map.entry("notification.rate-limit.default-rule.bandwidths[1].capacity", "100"),
+                Map.entry("notification.rate-limit.default-rule.bandwidths[1].refill-tokens", "100"),
+                Map.entry("notification.rate-limit.default-rule.bandwidths[1].refill-period", "1h"),
+                Map.entry("notification.rate-limit.by-channel.sms.capacity", "5"),
+                Map.entry("notification.rate-limit.by-channel.sms.refill-tokens", "5"),
+                Map.entry("notification.rate-limit.by-channel.sms.refill-period", "1s"),
+                Map.entry("notification.rate-limit.by-channel.sms.refill", "INTERVAL")));
+
+        assertThat(properties.getRateLimit().getDefaultRule().effectiveBandwidths()).containsExactly(
+                new RateLimitBandwidth(10, 10, Duration.ofMinutes(1), RateLimitRefill.INTERVAL),
+                new RateLimitBandwidth(100, 100, Duration.ofHours(1), RateLimitRefill.GREEDY));
+        assertThat(properties.getRateLimit().getByChannel().get("sms").effectiveBandwidths())
+                .containsExactly(new RateLimitBandwidth(5, 5, Duration.ofSeconds(1), RateLimitRefill.INTERVAL));
+    }
+
+    @Test
+    void ruleLevelRefillTogetherWithBandwidths_failsBinding() {
+        Map<String, String> source = Map.of(
+                "notification.rate-limit.by-channel.sms.refill", "interval",
+                "notification.rate-limit.by-channel.sms.bandwidths[0].capacity", "2",
+                "notification.rate-limit.by-channel.sms.bandwidths[0].refill-tokens", "2",
+                "notification.rate-limit.by-channel.sms.bandwidths[0].refill-period", "1m");
+
+        assertThatThrownBy(() -> bind(source))
+                .isInstanceOf(BindException.class)
+                .rootCause()
+                .hasMessageContaining("'refill'; use one or the other");
     }
 
     @Test

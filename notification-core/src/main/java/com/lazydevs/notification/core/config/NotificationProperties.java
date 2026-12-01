@@ -672,11 +672,33 @@ public class NotificationProperties {
     }
 
     /**
+     * How a rate-limit band gives tokens back (DD-40).
+     *
+     * @since 1.4.0
+     */
+    public enum RateLimitRefill {
+        /**
+         * Tokens come back continuously, spread over the period: with 10
+         * tokens per minute, one token every 6 seconds. The 1.2.x behaviour
+         * and the default.
+         */
+        GREEDY,
+
+        /**
+         * All {@code refill-tokens} come back at once when a whole period has
+         * passed, for example a provider quota of 10 per minute that resets
+         * at the end of each minute. Bucket4j {@code refillIntervally}.
+         */
+        INTERVAL
+    }
+
+    /**
      * A rate-limit rule: bucket capacity, refill amount, and refill period.
      * Bucket4j semantics: at any time the bucket holds at most
      * {@link #capacity} tokens; every {@link #refillPeriod}, up to
-     * {@link #refillTokens} are added (greedy refill — they're not held
-     * back for a fixed-window boundary).
+     * {@link #refillTokens} are added (greedy refill by default - they're not
+     * held back for a fixed-window boundary; {@link #refill} {@code interval}
+     * adds them all at once when the period has passed, DD-40).
      *
      * <p>Since 1.2.1 a rule can instead list several {@link #bandwidths}, all
      * of which must allow a send (for example 2 per minute and 5 per hour),
@@ -698,6 +720,18 @@ public class NotificationProperties {
         /** How often the refill happens. ISO-8601 duration. Non-zero, positive. */
         @NotNull
         private java.time.Duration refillPeriod = java.time.Duration.ofSeconds(1);
+
+        /**
+         * How the single band refills: {@code greedy} (the default, tokens
+         * spread over the period) or {@code interval} (all tokens at once per
+         * whole period). Counts as a single-band field, so it cannot be
+         * combined with {@link #bandwidths}; set {@code refill} on each band
+         * instead (DD-40).
+         *
+         * @since 1.4.0
+         */
+        @NotNull(message = "rate-limit refill must not be null")
+        private RateLimitRefill refill = RateLimitRefill.GREEDY;
 
         /**
          * Several limits enforced together; a send is allowed only when every
@@ -755,6 +789,12 @@ public class NotificationProperties {
             this.singleBandSet = true;
         }
 
+        /** @since 1.4.0 */
+        public void setRefill(RateLimitRefill refill) {
+            this.refill = refill;
+            this.singleBandSet = true;
+        }
+
         /**
          * The bands this rule enforces: {@link #bandwidths} when set,
          * otherwise the single band from {@link #capacity},
@@ -766,7 +806,7 @@ public class NotificationProperties {
             if (bandwidths != null && !bandwidths.isEmpty()) {
                 return List.copyOf(bandwidths);
             }
-            return List.of(new RateLimitBandwidth(capacity, refillTokens, refillPeriod));
+            return List.of(new RateLimitBandwidth(capacity, refillTokens, refillPeriod, refill));
         }
 
         /**
@@ -775,7 +815,7 @@ public class NotificationProperties {
          * clear which one the operator meant.
          */
         @AssertTrue(message = "rate-limit rule sets both 'bandwidths' and 'capacity'/'refill-tokens'/"
-                + "'refill-period'; use one or the other")
+                + "'refill-period'/'refill'; use one or the other")
         public boolean isBandwidthsExclusive() {
             return bandwidths == null || bandwidths.isEmpty() || !singleBandSet;
         }
@@ -805,14 +845,14 @@ public class NotificationProperties {
 
     /**
      * One band of a multi-band {@link RateLimitRule} (DD-30): at most
-     * {@link #capacity} tokens, refilled greedily by {@link #refillTokens}
-     * every {@link #refillPeriod}. Every field is required.
+     * {@link #capacity} tokens, refilled by {@link #refillTokens} every
+     * {@link #refillPeriod}, greedily or per whole period as {@link #refill}
+     * says (DD-40). Capacity, refill tokens and refill period are required.
      *
      * @since 1.2.1
      */
     @Data
     @lombok.NoArgsConstructor
-    @lombok.AllArgsConstructor
     public static class RateLimitBandwidth {
         /** Maximum tokens in this band. */
         @Min(value = 1, message = "rate-limit bandwidth capacity must be at least 1")
@@ -825,6 +865,31 @@ public class NotificationProperties {
         /** How often the refill happens. ISO-8601 duration, positive. */
         @NotNull(message = "rate-limit bandwidth refillPeriod is required")
         private java.time.Duration refillPeriod;
+
+        /**
+         * {@code greedy} (the default) or {@code interval} (DD-40).
+         *
+         * @since 1.4.0
+         */
+        @NotNull(message = "rate-limit bandwidth refill must not be null")
+        private RateLimitRefill refill = RateLimitRefill.GREEDY;
+
+        /** A greedy band, the 1.2.1 constructor. */
+        public RateLimitBandwidth(long capacity, long refillTokens, java.time.Duration refillPeriod) {
+            this(capacity, refillTokens, refillPeriod, RateLimitRefill.GREEDY);
+        }
+
+        /**
+         * @param refill how the band refills; {@code null} means {@link RateLimitRefill#GREEDY}
+         * @since 1.4.0
+         */
+        public RateLimitBandwidth(long capacity, long refillTokens, java.time.Duration refillPeriod,
+                                  RateLimitRefill refill) {
+            this.capacity = capacity;
+            this.refillTokens = refillTokens;
+            this.refillPeriod = refillPeriod;
+            this.refill = refill == null ? RateLimitRefill.GREEDY : refill;
+        }
 
         /** Same invariant as {@link RateLimitRule#isRefillTokensWithinCapacity()}. */
         @AssertTrue(message = "rate-limit bandwidth refillTokens must not exceed capacity")
@@ -1356,6 +1421,65 @@ public class NotificationProperties {
         /** SES delivery / bounce / complaint via SNS handler config. */
         @Valid
         private SesWebhook ses = new SesWebhook();
+
+        /**
+         * When {@code true}, a delivery event that a listener or the
+         * {@code DeliveryEventStore} could not handle fails the callback with
+         * HTTP 500, so the provider retries it, and the store is written with
+         * {@code DeliveryEventStore.addOrThrow}. {@code false} (the default)
+         * keeps the 1.2 behaviour: the failure is logged and the provider gets
+         * the handler's answer (DD-39).
+         *
+         * @since 1.4.0
+         */
+        private boolean failOnListenerError = false;
+
+        /**
+         * Handle each delivery callback in the tenant of the send it reports
+         * on (DD-39).
+         *
+         * @since 1.4.0
+         */
+        @Valid
+        private TenantResolution tenantResolution = new TenantResolution();
+
+        /**
+         * Tenant resolution for delivery callbacks (DD-39).
+         *
+         * @since 1.4.0
+         */
+        @Data
+        public static class TenantResolution {
+            /**
+             * Record the tenant of every send whose result carries a provider
+             * message id in the {@code ProviderMessageTenantStore}, and bind
+             * it as the current tenant while a delivery callback for that
+             * message is stored and dispatched to listeners. Off by default:
+             * callbacks run without a tenant, as in 1.3.
+             */
+            private boolean enabled = false;
+
+            /**
+             * How long the shipped stores keep a mapping. A callback that
+             * arrives later is handled without a tenant. Default one day, the
+             * {@code notification.idempotency.ttl} default; raise it when
+             * read receipts arrive days after the send.
+             */
+            @NotNull
+            private Duration ttl = Duration.ofHours(24);
+
+            /**
+             * Most mappings the in-memory store keeps; the least recently
+             * written go first. Ignored by the JDBC store.
+             */
+            @Min(value = 1, message = "webhooks tenant-resolution max-entries must be at least 1")
+            private long maxEntries = 100_000L;
+
+            @AssertTrue(message = "webhooks tenant-resolution ttl must be positive")
+            public boolean isTtlPositive() {
+                return ttl == null || ttl.isPositive();
+            }
+        }
 
         @Data
         public static class TwilioWebhook {

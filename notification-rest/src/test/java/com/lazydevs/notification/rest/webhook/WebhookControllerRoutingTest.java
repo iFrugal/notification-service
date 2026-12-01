@@ -84,6 +84,33 @@ class WebhookControllerRoutingTest {
     }
 
     @Test
+    void failOnListenerError_aFailedEventIs500_withoutDetails() throws Exception {
+        WebhookHandler delivered = new WebhookHandler() {
+            @Override
+            public String id() {
+                return "stub";
+            }
+
+            @Override
+            public WebhookResponse handle(WebhookRequest request) {
+                return WebhookResponse.json(200, "{\"status\":\"accepted\"}", List.of(new DeliveryEvent(
+                        java.time.Instant.EPOCH, "stub", "m-1", "e-1",
+                        com.lazydevs.notification.api.delivery.DeliveryStatus.DELIVERED, null, null)));
+            }
+        };
+        com.lazydevs.notification.api.delivery.DeliveryEventListener broken = event -> {
+            throw new IllegalStateException("jdbc:postgresql://db-host/secret refused");
+        };
+        MockMvc strict = MockMvcBuilders.standaloneSetup(new WebhookController(new WebhookDispatcher(
+                List.of(delivered), List.of(broken), Optional.empty(), null, true))).build();
+
+        strict.perform(post("/api/v1/webhooks/stub/status").contentType("application/json").content("{}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(header().string("Content-Type", "application/json"))
+                .andExpect(content().string("{\"error\":\"webhook event could not be recorded\"}"));
+    }
+
+    @Test
     void unknownHandler_is404() throws Exception {
         mockMvc.perform(post("/api/v1/webhooks/nobody/status").contentType("application/json").content("{}"))
                 .andExpect(status().isNotFound());

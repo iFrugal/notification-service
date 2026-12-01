@@ -3,6 +3,7 @@ package com.lazydevs.notification.store.jdbc;
 import com.lazydevs.notification.api.audit.NotificationAuditStore;
 import com.lazydevs.notification.api.deadletter.DeadLetterStore;
 import com.lazydevs.notification.api.delivery.DeliveryEventStore;
+import com.lazydevs.notification.api.delivery.ProviderMessageTenantStore;
 import com.lazydevs.notification.api.idempotency.IdempotencyStore;
 import com.lazydevs.notification.api.push.PushDeviceRegistry;
 import org.springframework.beans.factory.ListableBeanFactory;
@@ -49,6 +50,7 @@ public class JdbcStoreAutoConfiguration {
     static final int DEFAULT_MAX_DEVICES_PER_USER = 10;
     static final Duration DEFAULT_DEVICE_STALE_AFTER = Duration.ofDays(60);
     static final Duration DEFAULT_DEVICE_PURGE_AFTER = Duration.ofDays(270);
+    static final Duration DEFAULT_PROVIDER_MESSAGE_TTL = Duration.ofHours(24);
 
     @Bean
     @ConditionalOnMissingBean
@@ -143,6 +145,25 @@ public class JdbcStoreAutoConfiguration {
                 .orElse(DEFAULT_DEVICE_PURGE_AFTER);
         return new JdbcPushDeviceRegistry(dataSources.resolve(properties.getDatasourceBeanName()),
                 JdbcStoreJson.create(), JdbcStoreTables.of(properties), maxDevices, staleAfter, purgeAfter);
+    }
+
+    /**
+     * The provider message to tenant mapping behind webhook tenant resolution (DD-39),
+     * for {@code notification.webhooks.tenant-resolution.enabled=true}. Rows expire
+     * {@code notification.webhooks.tenant-resolution.ttl} (default one day) after the send
+     * and are purged with the other stores.
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "notification.webhooks.tenant-resolution", name = "enabled", havingValue = "true")
+    @ConditionalOnMissingBean(ProviderMessageTenantStore.class)
+    public JdbcProviderMessageTenantStore jdbcProviderMessageTenantStore(JdbcStoreProperties properties,
+                                                                         JdbcStoreDataSourceResolver dataSources,
+                                                                         Environment environment) {
+        Duration ttl = Binder.get(environment)
+                .bind("notification.webhooks.tenant-resolution.ttl", Duration.class)
+                .orElse(DEFAULT_PROVIDER_MESSAGE_TTL);
+        return new JdbcProviderMessageTenantStore(jdbcClient(properties, dataSources),
+                JdbcStoreTables.of(properties), ttl);
     }
 
     @Bean
