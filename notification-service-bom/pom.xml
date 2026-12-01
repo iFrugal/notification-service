@@ -73,6 +73,11 @@
             </dependency>
             <dependency>
                 <groupId>com.github.ifrugal</groupId>
+                <artifactId>notification-routing</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.ifrugal</groupId>
                 <artifactId>notification-spring-boot-starter</artifactId>
                 <version>${project.version}</version>
             </dependency>

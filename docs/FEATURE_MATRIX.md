@@ -816,6 +816,7 @@ Standalone deployments ship with a Prometheus registry — scrape
 | **REST** | `notification-rest` (📦 add explicitly; optional in the starter) | 🔵 Off since 1.1.0 | `notification.rest.enabled: true` | Endpoints under `${notification.rest.base-path:/api/v1}/notifications` and `/admin/...`; the tenant and caller filters run only under the base path, and webhooks need REST |
 | **Kafka** | `notification-kafka` (📦 add explicitly) | 🔵 Off | `notification.kafka.enabled: true` | Honours `X-Tenant-Id` + `X-Service-Id` headers |
 | **Programmatic** | `notification-api` (always) | 🟢 On | n/a | Inject `NotificationService` directly |
+| **Domain events (routing)** | `notification-routing` (📦 add explicitly; not in the starter) | 🔵 Off | `notification.routing.enabled: true` | Events from an outbox table or Kafka become recorded, gated, durably dispatched sends; see [6a](#6a-event-routing-and-durable-dispatch-dd-41-to-dd-43-since-150) |
 
 ### Kafka consumer
 
@@ -840,6 +841,42 @@ spring:
     consumer:
       auto-offset-reset: earliest
 ```
+
+### 6a. Event routing and durable dispatch (DD-41 to DD-43, since 1.5.0)
+
+| Piece | JAR | Default | Enable | Notes |
+|-------|-----|---------|--------|-------|
+| Router, gates, dispatcher, in-memory dispatch store | `notification-routing` 📦 | 🔵 Off | `notification.routing.enabled: true` | Needs a `RecipientResolver` bean; rules under `notification.routing.rules` |
+| JDBC dispatch store | `notification-store-jdbc` 📦 | 🔵 Off | routing on + `notification.store.type: jdbc` | Table `notification_dispatch`; purged with the other stores |
+| JDBC outbox source | `notification-store-jdbc` 📦 ⚠️ | 🔵 Off | `notification.routing.source.jdbc-outbox.enabled: true` | Reads the application's outbox table (SELECT only); PostgreSQL 13+ |
+| Kafka source | `notification-kafka` 📦 ⚠️ | 🔵 Off | `notification.routing.source.kafka.enabled: true` | One JSON event per record; own consumer group |
+
+```xml
+<dependency>
+    <groupId>com.github.ifrugal</groupId>
+    <artifactId>notification-routing</artifactId>
+</dependency>
+```
+
+```yaml
+notification:
+  store:
+    type: jdbc
+  routing:
+    enabled: true
+    rules:
+      - event-type: ORDER_SHIPPED
+        max-age: PT24H
+        channels:
+          email: { template-id: order-shipped }
+          push:  { template-id: order-shipped, gates: [quiet-hours] }
+    source:
+      jdbc-outbox:
+        enabled: true
+        table: shop.outbox
+```
+
+The [README section](../README.md#routing-events-to-channels) has the resolver and gate example; the store module README has the outbox properties and tables.
 
 ---
 
@@ -1112,6 +1149,48 @@ spring:
 | `notification.store.jdbc.purge.interval` | `PT1H` | Delay between purge runs |
 | `notification.store.jdbc.purge.batch-size` | `1000` | Rows deleted per purge statement |
 | `notification.health.dlq-near-full-percent` | `80` | DLQ → `OUT_OF_SERVICE` threshold |
+| `notification.routing.enabled` | `false` | Event routing and durable dispatch (since 1.5.0, DD-41) |
+| `notification.routing.rules[i].event-type` | none | Event type the rule routes; one rule per type |
+| `notification.routing.rules[i].mode` | `live` | `live` sends; `shadow` records decisions only |
+| `notification.routing.rules[i].mandatory` | `false` | `PREFERENCE` gates do not run |
+| `notification.routing.rules[i].max-age` | none | A dispatch not sent this long after the event expires unsent |
+| `notification.routing.rules[i].attributes.*` | empty | Free-form values for the application's gates |
+| `notification.routing.rules[i].channels.<channel>.template-id` | none | Template of the channel; required |
+| `notification.routing.rules[i].channels.<channel>.gates` | empty | Ids of the application's gates for the channel, in order |
+| `notification.routing.channels.<channel>.enabled` | `true` | `false` skips every dispatch on the channel (`channel-enabled` gate) |
+| `notification.routing.channels.<channel>.max-attempts` | `5` | Send attempts of a dispatch before it is dead |
+| `notification.routing.events.<type>.enabled` | `true` | `false` skips every dispatch of the event type (`event-enabled` gate) |
+| `notification.routing.dispatch.enabled` | `true` | Run the dispatcher in this replica |
+| `notification.routing.dispatch.interval` | `PT1S` | Delay between dispatcher polls |
+| `notification.routing.dispatch.batch-size` | `50` | Dispatches claimed per poll |
+| `notification.routing.dispatch.lease` | `PT5M` | How long a claimed dispatch stays with this replica |
+| `notification.routing.dispatch.owner` | host name + suffix | This replica's name on its leases |
+| `notification.routing.dispatch.caller-id` | `notification-routing` | Caller id of the dispatcher's sends |
+| `notification.routing.dispatch.initial-delay` | `PT10S` | Delay after the first failed attempt |
+| `notification.routing.dispatch.multiplier` | `2.0` | Growth of the delay per attempt |
+| `notification.routing.dispatch.max-delay` | `PT1H` | Longest computed delay |
+| `notification.routing.dispatch.jitter` | `0.2` | Random spread of the delay |
+| `notification.routing.dispatch.max-retry-after` | `PT24H` | Longest Retry-After hint honoured |
+| `notification.routing.dispatch.retention` | `P30D` | JDBC: finished dispatches are purged this long after their last change |
+| `notification.routing.dispatch.max-entries` | `10000` | Bound of the in-memory dispatch store |
+| `notification.routing.source.jdbc-outbox.enabled` | `false` | Read events from the application's outbox table (DD-42) |
+| `notification.routing.source.jdbc-outbox.table` | none | Outbox table, optionally schema-qualified; required |
+| `notification.routing.source.jdbc-outbox.columns.*` | `id`, `event_type`, `event_key`, `tenant_id`, `payload`, `created_at` | Column names; blank `key` or `tenant` for none |
+| `notification.routing.source.jdbc-outbox.consumer` | `notifications` | Name of the cursor and processed set |
+| `notification.routing.source.jdbc-outbox.poll-interval` | `PT1S` | Delay between polls |
+| `notification.routing.source.jdbc-outbox.batch-size` | `100` | Events read per poll |
+| `notification.routing.source.jdbc-outbox.lease` | `PT30S` | Lease of the active replica, renewed per event |
+| `notification.routing.source.jdbc-outbox.retry-backoff` | `PT5S` | First delay after a failed event, doubled per attempt |
+| `notification.routing.source.jdbc-outbox.max-retry-backoff` | `PT5M` | Longest delay between attempts |
+| `notification.routing.source.jdbc-outbox.max-attempts` | `0` | Give a failing event up after this many attempts; 0 never |
+| `notification.routing.source.jdbc-outbox.start-from` | `latest` | Where a new consumer starts: `latest` or `earliest` |
+| `notification.routing.source.jdbc-outbox.watermark-delay` | `PT10S` | Age of an observation before the watermark may pass it |
+| `notification.routing.source.jdbc-outbox.horizon-column` | none | An `xid8` column with `DEFAULT pg_current_xact_id()`; required for correctness when ids are not taken by the INSERT itself (ORM id pools, cached sequences) |
+| `notification.routing.source.jdbc-outbox.event-id-prefix` | table name + `:` | Event id = prefix + row id |
+| `notification.routing.source.kafka.enabled` | `false` | Read events from Kafka |
+| `notification.routing.source.kafka.topic` | `notification-events` | Topic of the events |
+| `notification.routing.source.kafka.group-id` | `notification-router` | Consumer group |
+| `notification.routing.source.kafka.max-attempts` | `0` | Give a failing record up after this many attempts; 0 never |
 
 `<rule>` is `default-rule`, `by-channel.<channel>` or `overrides[i]`.
 

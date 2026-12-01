@@ -107,6 +107,33 @@ public record JdbcStoreTables(String schema, String tablePrefix) {
     }
 
     /**
+     * Qualified name of the routing dispatch table (DD-43).
+     *
+     * @since 1.5.0
+     */
+    public String dispatch() {
+        return qualified("dispatch");
+    }
+
+    /**
+     * Qualified name of the outbox event source's cursor table (DD-42).
+     *
+     * @since 1.5.0
+     */
+    public String outboxCursor() {
+        return qualified("outbox_cursor");
+    }
+
+    /**
+     * Qualified name of the outbox event source's processed-set table (DD-42).
+     *
+     * @since 1.5.0
+     */
+    public String outboxProcessed() {
+        return qualified("outbox_processed");
+    }
+
+    /**
      * Unqualified name for a constraint or index. PostgreSQL creates
      * indexes in the schema of their table, so these never carry the
      * schema.

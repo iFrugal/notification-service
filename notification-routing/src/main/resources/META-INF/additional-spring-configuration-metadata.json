@@ -1,0 +1,20 @@
+{
+  "hints": [
+    {
+      "name": "notification.routing.channels.keys",
+      "values": [
+        {"value": "email"},
+        {"value": "sms"},
+        {"value": "whatsapp"},
+        {"value": "push"}
+      ]
+    },
+    {
+      "name": "notification.routing.rules.mode",
+      "values": [
+        {"value": "live", "description": "Decisions are recorded and allowed dispatches are sent."},
+        {"value": "shadow", "description": "Decisions are recorded, nothing is sent."}
+      ]
+    }
+  ]
+}

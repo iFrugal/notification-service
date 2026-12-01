@@ -6,7 +6,9 @@ import java.util.Objects;
 /**
  * Renders the reference PostgreSQL DDL for the JDBC stores, including the
  * template store's version and event tables (DD-38, since 1.3.0) and the
- * provider message to tenant table (DD-39, since 1.4.0).
+ * provider message to tenant table (DD-39, since 1.4.0), and the routing
+ * tables (since 1.5.0): the dispatch table (DD-43) and the outbox event
+ * source's cursor and processed set (DD-42).
  *
  * <p>The library never executes DDL. This helper exists so hosts can
  * generate the script for their own prefix and schema and feed it to
@@ -14,7 +16,8 @@ import java.util.Objects;
  * resource {@code db/postgresql/notification-store.sql} is exactly
  * {@code JdbcStoreSchema.postgresql(JdbcStoreTables.defaults()).ddl()}.
  *
- * <p>Requires PostgreSQL 12 or later (stored generated columns). The
+ * <p>Requires PostgreSQL 12 or later (stored generated columns); the outbox
+ * event source needs 13 or later at run time ({@code pg_current_xact_id}). The
  * {@code tenant_key} columns map a {@code NULL} tenant to {@code ''} so
  * the uniqueness constraints treat "no tenant" as one scope instead of
  * letting {@code NULL}s never collide.
@@ -212,7 +215,59 @@ public final class JdbcStoreSchema {
                 expires_at          TIMESTAMPTZ  NOT NULL,
                 CONSTRAINT {p}provider_message_pk PRIMARY KEY (provider_name, provider_message_id)
             )""",
-            "CREATE INDEX IF NOT EXISTS {p}provider_message_expires_at_idx ON {provider_message} (expires_at)");
+            "CREATE INDEX IF NOT EXISTS {p}provider_message_expires_at_idx ON {provider_message} (expires_at)",
+            """
+            CREATE TABLE IF NOT EXISTS {dispatch} (
+                id                  VARCHAR(64)  NOT NULL,
+                tenant_id           VARCHAR(255),
+                tenant_key          VARCHAR(255) GENERATED ALWAYS AS (COALESCE(tenant_id, '')) STORED,
+                event_id            VARCHAR(255) NOT NULL,
+                event_type          VARCHAR(255) NOT NULL,
+                channel             VARCHAR(32)  NOT NULL,
+                recipient_key       VARCHAR(255) NOT NULL,
+                recipient           TEXT,
+                template_id         VARCHAR(255),
+                model               TEXT         NOT NULL,
+                locale              VARCHAR(35),
+                status              VARCHAR(16)  NOT NULL,
+                skip_reason         TEXT,
+                attempts            INTEGER      NOT NULL DEFAULT 0,
+                next_attempt_at     TIMESTAMPTZ,
+                lease_owner         VARCHAR(255),
+                lease_until         TIMESTAMPTZ,
+                last_failure_type   VARCHAR(16),
+                last_error          TEXT,
+                provider_message_id VARCHAR(512),
+                occurred_at         TIMESTAMPTZ  NOT NULL,
+                expires_at          TIMESTAMPTZ,
+                created_at          TIMESTAMPTZ  NOT NULL,
+                updated_at          TIMESTAMPTZ  NOT NULL,
+                CONSTRAINT {p}dispatch_pk PRIMARY KEY (id),
+                CONSTRAINT {p}dispatch_key_uq UNIQUE (event_id, channel, recipient_key)
+            )""",
+            "CREATE INDEX IF NOT EXISTS {p}dispatch_due_idx ON {dispatch} (next_attempt_at) WHERE status = 'PENDING'",
+            "CREATE INDEX IF NOT EXISTS {p}dispatch_tenant_created_idx ON {dispatch} (tenant_key, created_at)",
+            "CREATE INDEX IF NOT EXISTS {p}dispatch_status_created_idx ON {dispatch} (status, created_at)",
+            "CREATE INDEX IF NOT EXISTS {p}dispatch_updated_at_idx ON {dispatch} (updated_at)",
+            """
+            CREATE TABLE IF NOT EXISTS {outbox_cursor} (
+                consumer      VARCHAR(255) NOT NULL,
+                low_watermark BIGINT       NOT NULL,
+                lease_owner   VARCHAR(255),
+                lease_until   TIMESTAMPTZ,
+                updated_at    TIMESTAMPTZ  NOT NULL,
+                CONSTRAINT {p}outbox_cursor_pk PRIMARY KEY (consumer)
+            )""",
+            """
+            CREATE TABLE IF NOT EXISTS {outbox_processed} (
+                consumer        VARCHAR(255) NOT NULL,
+                outbox_id       BIGINT       NOT NULL,
+                processed_at    TIMESTAMPTZ,
+                attempts        INTEGER      NOT NULL DEFAULT 0,
+                next_attempt_at TIMESTAMPTZ,
+                last_error      TEXT,
+                CONSTRAINT {p}outbox_processed_pk PRIMARY KEY (consumer, outbox_id)
+            )""");
 
     private final JdbcStoreTables tables;
 
@@ -250,6 +305,9 @@ public final class JdbcStoreSchema {
                 .replace("{template_version}", tables.templateVersion())
                 .replace("{template_event}", tables.templateEvent())
                 .replace("{provider_message}", tables.providerMessage())
+                .replace("{dispatch}", tables.dispatch())
+                .replace("{outbox_cursor}", tables.outboxCursor())
+                .replace("{outbox_processed}", tables.outboxProcessed())
                 .replace("{p}", tables.objectName(""));
     }
 }

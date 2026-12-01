@@ -289,6 +289,62 @@ CREATE TABLE IF NOT EXISTS notification_provider_message (
 );
 
 CREATE INDEX IF NOT EXISTS notification_provider_message_expires_at_idx ON notification_provider_message (expires_at);
+
+CREATE TABLE IF NOT EXISTS notification_dispatch (
+    id                  VARCHAR(64)  NOT NULL,
+    tenant_id           VARCHAR(255),
+    tenant_key          VARCHAR(255) GENERATED ALWAYS AS (COALESCE(tenant_id, '')) STORED,
+    event_id            VARCHAR(255) NOT NULL,
+    event_type          VARCHAR(255) NOT NULL,
+    channel             VARCHAR(32)  NOT NULL,
+    recipient_key       VARCHAR(255) NOT NULL,
+    recipient           TEXT,
+    template_id         VARCHAR(255),
+    model               TEXT         NOT NULL,
+    locale              VARCHAR(35),
+    status              VARCHAR(16)  NOT NULL,
+    skip_reason         TEXT,
+    attempts            INTEGER      NOT NULL DEFAULT 0,
+    next_attempt_at     TIMESTAMPTZ,
+    lease_owner         VARCHAR(255),
+    lease_until         TIMESTAMPTZ,
+    last_failure_type   VARCHAR(16),
+    last_error          TEXT,
+    provider_message_id VARCHAR(512),
+    occurred_at         TIMESTAMPTZ  NOT NULL,
+    expires_at          TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ  NOT NULL,
+    updated_at          TIMESTAMPTZ  NOT NULL,
+    CONSTRAINT notification_dispatch_pk PRIMARY KEY (id),
+    CONSTRAINT notification_dispatch_key_uq UNIQUE (event_id, channel, recipient_key)
+);
+
+CREATE INDEX IF NOT EXISTS notification_dispatch_due_idx ON notification_dispatch (next_attempt_at) WHERE status = 'PENDING';
+
+CREATE INDEX IF NOT EXISTS notification_dispatch_tenant_created_idx ON notification_dispatch (tenant_key, created_at);
+
+CREATE INDEX IF NOT EXISTS notification_dispatch_status_created_idx ON notification_dispatch (status, created_at);
+
+CREATE INDEX IF NOT EXISTS notification_dispatch_updated_at_idx ON notification_dispatch (updated_at);
+
+CREATE TABLE IF NOT EXISTS notification_outbox_cursor (
+    consumer      VARCHAR(255) NOT NULL,
+    low_watermark BIGINT       NOT NULL,
+    lease_owner   VARCHAR(255),
+    lease_until   TIMESTAMPTZ,
+    updated_at    TIMESTAMPTZ  NOT NULL,
+    CONSTRAINT notification_outbox_cursor_pk PRIMARY KEY (consumer)
+);
+
+CREATE TABLE IF NOT EXISTS notification_outbox_processed (
+    consumer        VARCHAR(255) NOT NULL,
+    outbox_id       BIGINT       NOT NULL,
+    processed_at    TIMESTAMPTZ,
+    attempts        INTEGER      NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ,
+    last_error      TEXT,
+    CONSTRAINT notification_outbox_processed_pk PRIMARY KEY (consumer, outbox_id)
+);
 ```
 
 The tables are:
@@ -331,6 +387,16 @@ Without it, the audit table is not used and need not exist.
 
 1.4.0 adds one table, `notification_provider_message`, and its `expires_at` index.
 Create them before setting `notification.webhooks.tenant-resolution.enabled=true`; without that switch the table is not used and need not exist.
+No existing table changes.
+
+### Upgrading to 1.5.0
+
+1.5.0 adds three tables for event routing (DD-41 to DD-43), each with `CREATE ... IF NOT EXISTS` in the reference schema:
+
+- `notification_dispatch` and its four indexes, used when `notification.routing.enabled=true` and `notification.store.type=jdbc`;
+- `notification_outbox_cursor` and `notification_outbox_processed`, used when `notification.routing.source.jdbc-outbox.enabled=true`.
+
+Without those switches the tables are not used and need not exist.
 No existing table changes.
 
 The statement is additive and safe while 1.2.x is still running: 1.2.x neither reads nor writes the column.
@@ -404,6 +470,66 @@ CREATE POLICY provider_message_purge ON notification_provider_message FOR DELETE
 
 A live row of another tenant is never touched: `record` inserts with `ON CONFLICT DO NOTHING` and then updates only a row whose `expires_at` has passed; under these policies a live row is simply not updated, without an error.
 If your policy cannot allow a tenant-less read, declare your own `ProviderMessageTenantStore` or `DeliveryEventTenantResolver` bean, for example one that reads through a security-definer function.
+
+## Event routing (since 1.5.0)
+
+With `notification.routing.enabled=true` (module `notification-routing`, DD-41) this module adds two beans through `JdbcRoutingAutoConfiguration`.
+
+### Dispatch store
+
+`JdbcDispatchStore` (DD-43) is registered when `notification.store.type=jdbc`, on the store's DataSource, in place of the in-memory store.
+
+- One row per `(event_id, channel, recipient_key)`: decisions are inserted with `INSERT ... ON CONFLICT DO NOTHING`, so a redelivered event changes nothing and no upsert is evaluated against another tenant's row.
+- The dispatcher claims due rows with `FOR UPDATE SKIP LOCKED` and a lease (`lease_owner`, `lease_until`); a row whose lease ran out is claimable again, and an outcome is written only by the lease's owner.
+- Recipient and template model are JSON text; `last_error` is redacted and cut to 2000 characters.
+- Finished rows (every status but `PENDING`) are purged `notification.routing.dispatch.retention` (default 30 days) after their last change, by `JdbcStorePurger` with the other stores.
+- Rows carry the event's `tenant_id`; under row-level security run the router and the dispatcher with a role or setting that admits the rows of every tenant they route.
+
+### Outbox event source
+
+`JdbcOutboxEventSource` (DD-42) is registered when `notification.routing.source.jdbc-outbox.enabled=true`, whatever the store type.
+It reads a table the application owns and writes its transactional events to; it only ever runs `SELECT` on that table.
+
+```yaml
+notification:
+  routing:
+    enabled: true
+    source:
+      jdbc-outbox:
+        enabled: true
+        table: app.outbox              # optionally schema-qualified
+        columns:                       # the defaults
+          id: id                       # bigint from a sequence
+          type: event_type
+          key: event_key               # "" when the table has none
+          tenant: tenant_id            # "" when the table has none
+          payload: payload             # a JSON object (jsonb, json or text)
+          created-at: created_at
+        consumer: notifications        # cursor and processed set are kept per consumer
+        poll-interval: PT1S
+        batch-size: 100
+        lease: PT30S
+        retry-backoff: PT5S            # doubled per attempt
+        max-retry-backoff: PT5M
+        max-attempts: 0                # 0 retries for ever
+        start-from: latest             # or earliest
+        watermark-delay: PT10S
+        # horizon-column: written_by   an xid8 column, DEFAULT pg_current_xact_id(); see below
+        # event-id-prefix: "app.outbox:"   (the default: table name and a colon)
+        # datasource-bean-name: outboxDataSource
+```
+
+Its own state is in `notification_outbox_cursor` (one row per consumer: low watermark, lease owner and expiry) and `notification_outbox_processed` (rows handled or waiting out a backoff above the watermark).
+Grant the application role `SELECT` on the outbox table and `SELECT, INSERT, UPDATE, DELETE` on these two tables.
+It needs PostgreSQL 13 or later (`pg_current_xact_id`, `pg_current_snapshot`).
+
+> **Ids must be taken by the INSERT that writes them**, through `DEFAULT nextval(...)` or an identity on a sequence with `CACHE 1`.
+> Ids taken earlier (Hibernate `allocationSize` greater than 1, a sequence `CACHE` greater than 1, a separate `SELECT nextval`) can commit after the watermark passed them, and those rows are skipped for good.
+> If you cannot guarantee that, add a column `written_by xid8 NOT NULL DEFAULT pg_current_xact_id()` (indexed) and set `horizon-column: written_by`: the watermark then follows the writing transaction instead of the id (DD-42).
+> The source logs a WARN at start when the id's sequence caches more than one value and no horizon column is set.
+How it handles ids that commit out of order is in DD-42.
+
+With Micrometer, the module registers per consumer `notification.routing.outbox.lag` (seconds since the oldest unprocessed routed row was written), `notification.routing.outbox.pending` (counted up to 10,000), and the counters `notification.routing.outbox.processed`, `.retried` and `.given-up`.
 
 ## Push devices (since 1.2.3)
 
@@ -548,6 +674,7 @@ Under row-level security a purge only reaches the rows its session can see, so r
 The stores use no reflection apart from Jackson on the model types they serialise.
 `JdbcStoreRuntimeHints`, imported by the auto-configuration, registers binding hints for `NotificationRequest` (with its attachments and recipient subtypes), `NotificationResponse` and (since 1.2.3) `PushDevice`.
 The provider message store (since 1.4.0) serialises nothing and needs no hints.
+The dispatch store (since 1.5.0) serialises recipients, already covered, and plain maps; the outbox source reads payloads as plain maps.
 
 ## Testing
 

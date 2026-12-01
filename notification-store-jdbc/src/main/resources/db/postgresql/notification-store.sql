@@ -197,3 +197,59 @@ CREATE TABLE IF NOT EXISTS notification_provider_message (
 );
 
 CREATE INDEX IF NOT EXISTS notification_provider_message_expires_at_idx ON notification_provider_message (expires_at);
+
+CREATE TABLE IF NOT EXISTS notification_dispatch (
+    id                  VARCHAR(64)  NOT NULL,
+    tenant_id           VARCHAR(255),
+    tenant_key          VARCHAR(255) GENERATED ALWAYS AS (COALESCE(tenant_id, '')) STORED,
+    event_id            VARCHAR(255) NOT NULL,
+    event_type          VARCHAR(255) NOT NULL,
+    channel             VARCHAR(32)  NOT NULL,
+    recipient_key       VARCHAR(255) NOT NULL,
+    recipient           TEXT,
+    template_id         VARCHAR(255),
+    model               TEXT         NOT NULL,
+    locale              VARCHAR(35),
+    status              VARCHAR(16)  NOT NULL,
+    skip_reason         TEXT,
+    attempts            INTEGER      NOT NULL DEFAULT 0,
+    next_attempt_at     TIMESTAMPTZ,
+    lease_owner         VARCHAR(255),
+    lease_until         TIMESTAMPTZ,
+    last_failure_type   VARCHAR(16),
+    last_error          TEXT,
+    provider_message_id VARCHAR(512),
+    occurred_at         TIMESTAMPTZ  NOT NULL,
+    expires_at          TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ  NOT NULL,
+    updated_at          TIMESTAMPTZ  NOT NULL,
+    CONSTRAINT notification_dispatch_pk PRIMARY KEY (id),
+    CONSTRAINT notification_dispatch_key_uq UNIQUE (event_id, channel, recipient_key)
+);
+
+CREATE INDEX IF NOT EXISTS notification_dispatch_due_idx ON notification_dispatch (next_attempt_at) WHERE status = 'PENDING';
+
+CREATE INDEX IF NOT EXISTS notification_dispatch_tenant_created_idx ON notification_dispatch (tenant_key, created_at);
+
+CREATE INDEX IF NOT EXISTS notification_dispatch_status_created_idx ON notification_dispatch (status, created_at);
+
+CREATE INDEX IF NOT EXISTS notification_dispatch_updated_at_idx ON notification_dispatch (updated_at);
+
+CREATE TABLE IF NOT EXISTS notification_outbox_cursor (
+    consumer      VARCHAR(255) NOT NULL,
+    low_watermark BIGINT       NOT NULL,
+    lease_owner   VARCHAR(255),
+    lease_until   TIMESTAMPTZ,
+    updated_at    TIMESTAMPTZ  NOT NULL,
+    CONSTRAINT notification_outbox_cursor_pk PRIMARY KEY (consumer)
+);
+
+CREATE TABLE IF NOT EXISTS notification_outbox_processed (
+    consumer        VARCHAR(255) NOT NULL,
+    outbox_id       BIGINT       NOT NULL,
+    processed_at    TIMESTAMPTZ,
+    attempts        INTEGER      NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ,
+    last_error      TEXT,
+    CONSTRAINT notification_outbox_processed_pk PRIMARY KEY (consumer, outbox_id)
+);
