@@ -60,6 +60,25 @@ class InMemoryDispatchStoreTest {
     }
 
     @Test
+    void renewLease_onlyForTheCurrentOwnerOfAPendingRecord() {
+        store.recordAll(List.of(record("d1", "u-1", DispatchStatus.PENDING)));
+        store.claimDue(10, Duration.ofMinutes(1), "a");
+
+        clock.advance(Duration.ofSeconds(50));
+        assertThat(store.renewLease("d1", "a", Duration.ofMinutes(1))).isTrue();
+        clock.advance(Duration.ofSeconds(50));
+        assertThat(store.claimDue(10, Duration.ofMinutes(1), "b")).isEmpty();
+
+        clock.advance(Duration.ofMinutes(1));
+        assertThat(store.claimDue(10, Duration.ofMinutes(1), "b")).hasSize(1);
+        assertThat(store.renewLease("d1", "a", Duration.ofMinutes(1))).isFalse();
+        assertThat(store.renewLease("d1", "b", Duration.ofMinutes(1))).isTrue();
+        store.markSent("d1", "b", "m");
+        assertThat(store.renewLease("d1", "b", Duration.ofMinutes(1))).isFalse();
+        assertThat(store.renewLease("missing", "b", Duration.ofMinutes(1))).isFalse();
+    }
+
+    @Test
     void requeue_onlyDeadOrExpired_resetsAttemptsAndExpiry() {
         store.recordAll(List.of(record("d1", "u-1", DispatchStatus.PENDING).toBuilder()
                 .expiresAt(T0.plusSeconds(1)).build(), record("d2", "u-2", DispatchStatus.PENDING)));

@@ -175,6 +175,24 @@ class JdbcDispatchStoreIT {
     }
 
     @Test
+    void renewLease_extendsOnlyTheCurrentOwnersLease() {
+        store.recordAll(List.of(pending("d1", "u-1")));
+        store.claimDue(10, Duration.ofMinutes(5), "a");
+        jdbc.sql("UPDATE " + TABLES.dispatch() + " SET lease_until = now() + INTERVAL '1 second'").update();
+
+        assertThat(store.renewLease("d1", "a", Duration.ofMinutes(5))).isTrue();
+        assertThat(jdbc.sql("SELECT lease_until > now() + INTERVAL '4 minutes' FROM " + TABLES.dispatch())
+                .query(Boolean.class).single()).isTrue();
+
+        jdbc.sql("UPDATE " + TABLES.dispatch() + " SET lease_until = now() - INTERVAL '1 second'").update();
+        assertThat(store.claimDue(10, Duration.ofMinutes(5), "b")).hasSize(1);
+        assertThat(store.renewLease("d1", "a", Duration.ofMinutes(5))).isFalse();
+        assertThat(store.renewLease("d1", "b", Duration.ofMinutes(5))).isTrue();
+        store.markSent("d1", "b", "m");
+        assertThat(store.renewLease("d1", "b", Duration.ofMinutes(5))).isFalse();
+    }
+
+    @Test
     void retry_deadExpiredSkipped_outcomes() {
         store.recordAll(List.of(pending("d1", "u-1"), pending("d2", "u-2"), pending("d3", "u-3"),
                 pending("d4", "u-4")));

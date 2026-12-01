@@ -79,6 +79,7 @@ public class JdbcDispatchStore implements DispatchStore, JdbcPurgeableStore {
 
     private final String insertSql;
     private final String claimSql;
+    private final String renewSql;
     private final String sentSql;
     private final String retrySql;
     private final String deadSql;
@@ -117,6 +118,8 @@ public class JdbcDispatchStore implements DispatchStore, JdbcPurgeableStore {
                 + " AND (lease_until IS NULL OR lease_until <= now())"
                 + " ORDER BY next_attempt_at, id LIMIT :limit FOR UPDATE SKIP LOCKED)"
                 + " RETURNING " + COLUMNS;
+        this.renewSql = "UPDATE " + t + " SET lease_until = " + JdbcStoreSupport.nowPlusMillis("lease")
+                + ", updated_at = now()" + HELD;
         this.sentSql = "UPDATE " + t + " SET status = 'SENT', provider_message_id = :messageId,"
                 + " next_attempt_at = NULL" + RELEASE + HELD;
         this.retrySql = "UPDATE " + t + " SET next_attempt_at = :next, last_failure_type = :failureType,"
@@ -183,6 +186,13 @@ public class JdbcDispatchStore implements DispatchStore, JdbcPurgeableStore {
         claimed.sort(Comparator.comparing(DispatchRecord::nextAttemptAt,
                 Comparator.nullsFirst(Comparator.naturalOrder())).thenComparing(DispatchRecord::id));
         return claimed;
+    }
+
+    @Override
+    public boolean renewLease(String id, String owner, Duration lease) {
+        return jdbc.sql(renewSql).param("id", id).param("owner", owner)
+                .param("lease", JdbcStoreSupport.millis(JdbcStoreSupport.requirePositive(lease, "lease")))
+                .update() == 1;
     }
 
     @Override

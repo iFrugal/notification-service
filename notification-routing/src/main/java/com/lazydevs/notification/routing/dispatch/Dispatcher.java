@@ -55,7 +55,8 @@ import java.util.concurrent.TimeUnit;
  *   <li>a push to a user without devices: {@code SKIPPED} ({@code no-devices}).</li>
  * </ul>
  *
- * <p>Each send carries the idempotency key {@code eventId:channel:recipientKey}
+ * <p>The claim's lease is renewed for each record right before it is sent, and a record this
+ * dispatcher no longer holds is skipped. Each send carries the idempotency key {@code eventId:channel:recipientKey}
  * (its SHA-256 when longer than 255 characters), so with an idempotency store
  * configured a dispatch whose lease ran out mid-send is not sent twice. Several
  * replicas may run dispatchers: claims never overlap, and an outcome is
@@ -118,6 +119,14 @@ public class Dispatcher implements SmartLifecycle {
              MDC.MDCCloseable _ = MDC.putCloseable("dispatchId", record.id());
              MDC.MDCCloseable _ = MDC.putCloseable("tenantId", record.tenantId());
              MDC.MDCCloseable _ = MDC.putCloseable("channel", record.channel().name())) {
+            // One lease covers the whole batch; renew this record's lease right before its send, so a record
+            // another dispatcher claimed while earlier ones were being sent is not sent here as well.
+            if (!store.renewLease(record.id(), settings.owner(), settings.lease())) {
+                metrics.dispatch(record.channel(), LEASE_LOST);
+                log.warn("Dispatch skipped, its lease ran out and another dispatcher holds it: dispatchId={}",
+                        record.id());
+                return;
+            }
             Instant now = clock.instant();
             if (record.expiresAt() != null && !now.isBefore(record.expiresAt())) {
                 finish(record, EXPIRED, store.markExpired(record.id(), settings.owner()));

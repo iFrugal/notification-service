@@ -46,6 +46,15 @@ public interface DispatchStore {
      */
     List<DispatchRecord> claimDue(int limit, Duration lease, String owner);
 
+    /**
+     * Extend {@code owner}'s lease on a claimed {@link DispatchStatus#PENDING} record to {@code lease}
+     * from now. The dispatcher calls it right before each send, so a record whose lease ran out while
+     * earlier records of the batch were sent is not sent once another dispatcher has claimed it.
+     *
+     * @return {@code false} when {@code owner} no longer holds the record; it must then not be sent
+     */
+    boolean renewLease(String id, String owner, Duration lease);
+
     /** Sent. @return {@code false} when {@code owner} no longer holds the record */
     boolean markSent(String id, String owner, String providerMessageId);
 

@@ -8,9 +8,12 @@ import java.util.Objects;
  *
  * @param interval  delay between polls when the last one found less than a full batch
  * @param batchSize most dispatches claimed per poll, at least 1
- * @param lease     how long a claimed dispatch stays with this dispatcher; must
- *                  be longer than a send takes, or another replica may send it
- *                  too (the idempotency key then stops the second send)
+ * @param lease     how long a claimed dispatch stays with this dispatcher. The
+ *                  lease of each record is renewed right before its send, so it
+ *                  must outlast one send (with the send path's own retries), not
+ *                  a whole batch; a send longer than the lease can still be
+ *                  repeated by another replica, which only a shared idempotency
+ *                  store then stops
  * @param owner     this dispatcher's name on its leases, unique per replica
  * @param callerId  caller id of the sends, part of their idempotency scope
  */

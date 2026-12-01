@@ -290,6 +290,25 @@ class DispatcherTest {
     }
 
     @Test
+    void recordReclaimedWhileEarlierOnesWereSent_isSkipped_notSentTwice() {
+        store.recordAll(List.of(pending("d1", null), pending("d2", null)));
+        // The first send outlasts the batch lease; replica-b claims what it finds, including d2.
+        answer = request -> {
+            if ("d1".equals(request.getMetadata().get("dispatchId"))) {
+                clock.advance(Duration.ofMinutes(6));
+                assertThat(store.claimDue(10, Duration.ofMinutes(5), "replica-b")).isNotEmpty();
+            }
+            return NotificationResponse.sent(request, "smtp", "msg", T0, T0);
+        };
+
+        assertThat(dispatcher.dispatchDue()).isEqualTo(2);
+
+        assertThat(sent).extracting(r -> r.getMetadata().get("dispatchId")).containsExactly("d1");
+        assertThat(outcomes).containsExactly(Dispatcher.LEASE_LOST, Dispatcher.LEASE_LOST);
+        assertThat(store.markSent("d2", "replica-b", "msg-b")).isTrue();
+    }
+
+    @Test
     void longKey_isHashed_toFitTheSendPath() {
         DispatchRecord record = pending("d1", null).toBuilder().recipientKey("k".repeat(300)).build();
 

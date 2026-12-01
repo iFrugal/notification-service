@@ -107,6 +107,16 @@ public class InMemoryDispatchStore implements DispatchStore {
     }
 
     @Override
+    public synchronized boolean renewLease(String id, String owner, Duration lease) {
+        Entry e = id == null ? null : byId.get(id);
+        if (e == null || e.record.status() != DispatchStatus.PENDING || !Objects.equals(owner, e.leaseOwner)) {
+            return false;
+        }
+        e.leaseUntil = clock.instant().plus(lease);
+        return true;
+    }
+
+    @Override
     public boolean markSent(String id, String owner, String providerMessageId) {
         return finish(id, owner, r -> r.toBuilder().status(DispatchStatus.SENT)
                 .providerMessageId(providerMessageId).nextAttemptAt(null));
