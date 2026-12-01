@@ -174,6 +174,57 @@ class DefaultNotificationServiceStatusViewTest {
     }
 
     @Test
+    void failureAfterRead_keepsRead_andTheFirstTimesOfEachStepAreReported() {
+        when(provider.send(any(), any())).thenReturn(SendResult.success("m-7"));
+        DefaultNotificationService service = service(Clock.systemUTC());
+        service.send(request("r-7", null));
+        Instant sent = Instant.parse("2026-11-26T10:00:00Z");
+        // Out of order: READ arrives before DELIVERED, a duplicate SENT and READ come later.
+        deliveryEvents.add(new DeliveryEvent(sent.plusSeconds(9), "ses", "m-7", "e-4", DeliveryStatus.READ, null, null));
+        deliveryEvents.add(new DeliveryEvent(sent, "ses", "m-7", "e-1", DeliveryStatus.SENT, null, null));
+        deliveryEvents.add(new DeliveryEvent(sent.plusSeconds(4), "ses", "m-7", "e-3", DeliveryStatus.READ, null, null));
+        deliveryEvents.add(new DeliveryEvent(sent.plusSeconds(2), "ses", "m-7", "e-2", DeliveryStatus.DELIVERED,
+                null, null));
+        deliveryEvents.add(new DeliveryEvent(sent.plusSeconds(3), "ses", "m-7", "e-5", DeliveryStatus.SENT, null, null));
+        deliveryEvents.add(new DeliveryEvent(sent.plusSeconds(30), "ses", "m-7", "e-6",
+                DeliveryStatus.FAILED_AT_PROVIDER, "late", null));
+        deliveryEvents.add(new DeliveryEvent(sent.plusSeconds(31), "ses", "m-7", "e-7", DeliveryStatus.BOUNCED,
+                "late", null));
+
+        NotificationView view = service.find("acme", "r-7").orElseThrow();
+        assertThat(view.deliveryStatus()).isEqualTo("READ");
+        assertThat(view.deliveryStatusAt()).isEqualTo(sent.plusSeconds(9));
+        assertThat(view.providerSentAt()).isEqualTo(sent);
+        assertThat(view.deliveredAt()).isEqualTo(sent.plusSeconds(2));
+        assertThat(view.readAt()).isEqualTo(sent.plusSeconds(4));
+    }
+
+    @Test
+    void failureAfterDelivered_keepsDelivered_failureBeforeAnyDeliveryWinsOverSent() {
+        when(provider.send(any(), any())).thenReturn(SendResult.success("m-8"));
+        DefaultNotificationService service = service(Clock.systemUTC());
+        service.send(request("r-8", null));
+        Instant sent = Instant.parse("2026-11-26T10:00:00Z");
+        deliveryEvents.add(new DeliveryEvent(sent.plusSeconds(5), "ses", "m-8", "e-2", DeliveryStatus.COMPLAINED,
+                "abuse", null));
+        // A SENT stamped after the complaint does not hide it.
+        deliveryEvents.add(new DeliveryEvent(sent.plusSeconds(6), "ses", "m-8", "e-1", DeliveryStatus.SENT, null, null));
+
+        NotificationView beforeDelivery = service.find("acme", "r-8").orElseThrow();
+        assertThat(beforeDelivery.deliveryStatus()).isEqualTo("COMPLAINED");
+        assertThat(beforeDelivery.deliveredAt()).isNull();
+        assertThat(beforeDelivery.readAt()).isNull();
+
+        deliveryEvents.add(new DeliveryEvent(sent.plusSeconds(1), "ses", "m-8", "e-3", DeliveryStatus.DELIVERED,
+                null, null));
+        NotificationView view = service.find("acme", "r-8").orElseThrow();
+        assertThat(view.deliveryStatus()).isEqualTo("DELIVERED");
+        assertThat(view.deliveryStatusAt()).isEqualTo(sent.plusSeconds(1));
+        assertThat(view.deliveredAt()).isEqualTo(sent.plusSeconds(1));
+        assertThat(view.providerSentAt()).isEqualTo(sent.plusSeconds(6));
+    }
+
+    @Test
     void permanentFailure_isClassifiedAndScrubbed() {
         when(provider.send(any(), any())).thenReturn(SendResult.failure("SES_REJECT",
                 "Address jane.doe@example.com suppressed", FailureType.PERMANENT));
