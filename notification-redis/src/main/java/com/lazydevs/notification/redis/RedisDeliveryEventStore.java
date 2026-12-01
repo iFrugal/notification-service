@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lazydevs.notification.api.delivery.DeliveryEvent;
 import com.lazydevs.notification.api.delivery.DeliveryEventStore;
+import com.lazydevs.notification.api.delivery.DeliveryEventStoreException;
 import com.lazydevs.notification.core.config.NotificationProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -55,13 +56,31 @@ public class RedisDeliveryEventStore implements DeliveryEventStore {
         // SPI contract: never throw — DD-17 §SPI. A flaky DLQ-style
         // store mustn't turn a webhook 200 into a 5xx.
         try {
-            String payload = json.writeValueAsString(event);
+            addOrThrow(event);
+        } catch (DeliveryEventStoreException e) {
+            log.warn("{}; swallowing: {}", e.getMessage(), String.valueOf(e.getCause()));
+        }
+    }
+
+    /**
+     * {@code LPUSH} + {@code LTRIM}, reporting a failure (DD-39). The list
+     * keeps provider retries as separate entries, as {@link #add} always has.
+     *
+     * @throws DeliveryEventStoreException when serialisation or Redis fails
+     */
+    @Override
+    public void addOrThrow(DeliveryEvent event) {
+        String payload;
+        try {
+            payload = json.writeValueAsString(event);
+        } catch (JsonProcessingException e) {
+            throw new DeliveryEventStoreException("Failed to serialise DeliveryEvent", e);
+        }
+        try {
             redis.opsForList().leftPush(key, payload);
             redis.opsForList().trim(key, 0, maxEntries - 1L);
-        } catch (JsonProcessingException e) {
-            log.warn("Failed to serialise DeliveryEvent; swallowing: {}", e.toString());
         } catch (RuntimeException e) {
-            log.warn("Failed to record delivery event to Redis; swallowing: {}", e.toString());
+            throw new DeliveryEventStoreException("Failed to record delivery event to Redis", e);
         }
     }
 

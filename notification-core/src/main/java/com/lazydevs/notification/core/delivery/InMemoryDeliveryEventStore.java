@@ -4,12 +4,14 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.lazydevs.notification.api.delivery.DeliveryEvent;
 import com.lazydevs.notification.api.delivery.DeliveryEventStore;
+import com.lazydevs.notification.api.delivery.DeliveryEventStoreException;
 import com.lazydevs.notification.core.config.NotificationProperties;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -49,9 +51,23 @@ public class InMemoryDeliveryEventStore implements DeliveryEventStore {
         // SPI contract: never throw. A flaky store mustn't make the
         // webhook handler return 5xx (provider would retry forever).
         try {
-            events.put(sequence.incrementAndGet(), event);
+            addOrThrow(event);
+        } catch (DeliveryEventStoreException e) {
+            log.warn("{}; swallowing: {}", e.getMessage(), String.valueOf(e.getCause()));
+        }
+    }
+
+    /**
+     * Put the event in the bounded cache, reporting a failure (DD-39).
+     *
+     * @throws DeliveryEventStoreException when the cache rejects the event
+     */
+    @Override
+    public void addOrThrow(DeliveryEvent event) {
+        try {
+            events.put(sequence.incrementAndGet(), Objects.requireNonNull(event, "event"));
         } catch (RuntimeException e) {
-            log.warn("Failed to record delivery event; swallowing: {}", e.toString());
+            throw new DeliveryEventStoreException("Failed to record delivery event", e);
         }
     }
 

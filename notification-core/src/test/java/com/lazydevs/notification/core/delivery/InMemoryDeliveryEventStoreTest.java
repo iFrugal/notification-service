@@ -165,4 +165,20 @@ class InMemoryDeliveryEventStoreTest {
                 null,
                 Map.of("source", "test"));
     }
+
+    @Test
+    void addOrThrow_storesTheEvent_aNullEventIsReportedByAddOrThrowAndSwallowedByAdd() {
+        InMemoryDeliveryEventStore store = new InMemoryDeliveryEventStore(properties);
+        DeliveryEvent event = new DeliveryEvent(Instant.now(), "ses", "m-1", "e-1", DeliveryStatus.DELIVERED,
+                null, Map.of());
+
+        store.addOrThrow(event);
+
+        assertThat(store.snapshot().orElseThrow()).containsExactly(event);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> store.addOrThrow(null))
+                .isInstanceOf(com.lazydevs.notification.api.delivery.DeliveryEventStoreException.class)
+                .hasCauseInstanceOf(NullPointerException.class);
+        org.assertj.core.api.Assertions.assertThatCode(() -> store.add(null)).doesNotThrowAnyException();
+        assertThat(store.size()).isEqualTo(1);
+    }
 }

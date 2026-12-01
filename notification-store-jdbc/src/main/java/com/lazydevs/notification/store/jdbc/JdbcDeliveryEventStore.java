@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lazydevs.notification.api.delivery.DeliveryEvent;
 import com.lazydevs.notification.api.delivery.DeliveryEventStore;
+import com.lazydevs.notification.api.delivery.DeliveryEventStoreException;
 import com.lazydevs.notification.api.delivery.DeliveryStatus;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -87,6 +88,27 @@ public class JdbcDeliveryEventStore implements DeliveryEventStore, JdbcPurgeable
         // SPI contract: never throw, or the webhook would answer 5xx and
         // the provider would retry forever.
         try {
+            addOrThrow(event);
+        } catch (DeliveryEventStoreException e) {
+            log.warn("{}; swallowing: {}", e.getMessage(), String.valueOf(e.getCause()));
+        }
+    }
+
+    /**
+     * Insert the event; a duplicate {@code (tenant, providerName,
+     * providerEventId)} is ignored and is not an error (DD-39).
+     *
+     * @throws DeliveryEventStoreException when serialisation or the insert fails
+     */
+    @Override
+    public void addOrThrow(DeliveryEvent event) {
+        String attributes;
+        try {
+            attributes = json.writeValueAsString(event.attributes());
+        } catch (JsonProcessingException e) {
+            throw new DeliveryEventStoreException("Failed to serialise delivery event", e);
+        }
+        try {
             jdbc.sql(addSql)
                     .param("tenant", JdbcStoreSupport.currentTenant(), Types.VARCHAR)
                     .param("provider", event.providerName(), Types.VARCHAR)
@@ -95,13 +117,11 @@ public class JdbcDeliveryEventStore implements DeliveryEventStore, JdbcPurgeable
                     .param("status", event.status().name(), Types.VARCHAR)
                     .param("reason", event.reason(), Types.VARCHAR)
                     .param("eventTimestamp", JdbcStoreSupport.timestamp(event.timestamp()))
-                    .param("attributes", json.writeValueAsString(event.attributes()), Types.VARCHAR)
+                    .param("attributes", attributes, Types.VARCHAR)
                     .param("retention", retentionMillis)
                     .update();
-        } catch (JsonProcessingException e) {
-            log.warn("Failed to serialise delivery event; swallowing: {}", e.toString());
         } catch (RuntimeException e) {
-            log.warn("Failed to record delivery event; swallowing: {}", e.toString());
+            throw new DeliveryEventStoreException("Failed to record delivery event", e);
         }
     }
 

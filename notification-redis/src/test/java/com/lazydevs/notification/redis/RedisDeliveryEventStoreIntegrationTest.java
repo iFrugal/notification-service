@@ -154,6 +154,15 @@ class RedisDeliveryEventStoreIntegrationTest extends AbstractRedisIntegrationTes
                 .contains("\"status\":\"DELIVERED\"");
     }
 
+    @Test
+    void addOrThrow_storesTheEvent() {
+        DeliveryEvent event = event("ses-9", "ses", DeliveryStatus.DELIVERED);
+
+        store.addOrThrow(event);
+
+        assertThat(store.findByProviderMessageId("ses", "ses-9").orElseThrow()).containsExactly(event);
+    }
+
     private static DeliveryEvent event(String providerMessageId, String providerName,
                                        DeliveryStatus status) {
         return new DeliveryEvent(

@@ -1,6 +1,7 @@
 package com.lazydevs.notification.store.jdbc;
 
 import com.lazydevs.notification.api.delivery.DeliveryEvent;
+import com.lazydevs.notification.api.delivery.DeliveryEventStoreException;
 import com.lazydevs.notification.api.delivery.DeliveryStatus;
 import com.lazydevs.notification.api.idempotency.IdempotencyKey;
 import com.zaxxer.hikari.HikariDataSource;
@@ -18,6 +19,8 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @Testcontainers(disabledWithoutDocker = true)
 class JdbcDeliveryEventStoreIT {
@@ -114,6 +117,31 @@ class JdbcDeliveryEventStoreIT {
         store.add(PostgresTestSupport.deliveryEvent("twilio", "SM1", null, DeliveryStatus.DELIVERED));
 
         assertThat(store.size()).isEqualTo(3);
+    }
+
+    @Test
+    void addOrThrow_storesTheEvent_andADuplicateIsNotAnError() {
+        DeliveryEvent event = PostgresTestSupport.deliveryEvent("twilio", "SM1", "ev-1", DeliveryStatus.DELIVERED);
+
+        store.addOrThrow(event);
+        assertThatCode(() -> store.addOrThrow(event)).doesNotThrowAnyException();
+
+        assertThat(store.findByProviderMessageId("twilio", "SM1").orElseThrow()).containsExactly(event);
+    }
+
+    @Test
+    void addOrThrow_reportsAFailedInsert_addStillSwallowsIt() {
+        // A prefix whose tables were never created: every insert fails.
+        JdbcDeliveryEventStore broken = new JdbcDeliveryEventStore(jdbc, PostgresTestSupport.JSON,
+                new JdbcStoreTables("notify", "missing_"), Duration.ofDays(30), 100);
+        DeliveryEvent event = PostgresTestSupport.deliveryEvent("ses", "m-1", "ev-1", DeliveryStatus.DELIVERED);
+
+        assertThatThrownBy(() -> broken.addOrThrow(event))
+                .isInstanceOf(DeliveryEventStoreException.class)
+                .hasMessage("Failed to record delivery event")
+                .hasCauseInstanceOf(RuntimeException.class);
+        assertThatCode(() -> broken.add(event)).doesNotThrowAnyException();
+        assertThatCode(() -> broken.onEvent(event)).doesNotThrowAnyException();
     }
 
     @Test
