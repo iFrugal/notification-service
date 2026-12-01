@@ -84,6 +84,28 @@ class JdbcRoutingAutoConfigurationTest {
     }
 
     @Test
+    void outboxGauges_bindToTheRegistryBootAutoConfigures() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(JdbcStoreAutoConfiguration.class,
+                        JdbcRoutingAutoConfiguration.class,
+                        org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration.class,
+                        org.springframework.boot.micrometer.metrics.autoconfigure.export.simple
+                                .SimpleMetricsExportAutoConfiguration.class,
+                        org.springframework.boot.micrometer.metrics.autoconfigure
+                                .CompositeMeterRegistryAutoConfiguration.class))
+                .withUserConfiguration(DataSourceConfiguration.class)
+                .withPropertyValues("notification.routing.enabled=true",
+                        "notification.routing.source.jdbc-outbox.enabled=true",
+                        "notification.routing.source.jdbc-outbox.table=app.outbox")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    MeterRegistry meters = context.getBean(MeterRegistry.class);
+                    assertThat(meters.find("notification.routing.outbox.lag").tag("consumer", "notifications")
+                            .gauge()).isNotNull();
+                });
+    }
+
+    @Test
     void outboxSource_refusesATableNameThatIsNotAnIdentifier() {
         runner.withPropertyValues("notification.routing.enabled=true",
                         "notification.routing.source.jdbc-outbox.enabled=true",
