@@ -13,7 +13,7 @@
     <packaging>jar</packaging>
 
     <name>${project.artifactId}</name>
-    <description>Notification Service JDBC store - PostgreSQL-backed IdempotencyStore, DeadLetterStore, DeliveryEventStore, NotificationAuditStore and TemplateStore over plain SQL (JdbcClient). The host owns the DataSource, the JDBC driver and the schema migrations.</description>
+    <description>Notification Service JDBC store - PostgreSQL-backed IdempotencyStore, DeadLetterStore, DeliveryEventStore, NotificationAuditStore, TemplateStore, DispatchStore and the outbox EventSource over plain SQL (JdbcClient). The host owns the DataSource, the JDBC driver and the schema migrations.</description>
 
     <dependencies>
         <!-- SPI interfaces and model records only; no dependency on core. -->
@@ -50,6 +50,18 @@
         <dependency>
             <groupId>com.fasterxml.jackson.datatype</groupId>
             <artifactId>jackson-datatype-jsr310</artifactId>
+        </dependency>
+
+        <!-- Outbox lag gauges (DD-42) when the host has Micrometer. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-configuration-processor</artifactId>
+            <optional>true</optional>
         </dependency>
 
         <!-- Testing -->
