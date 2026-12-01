@@ -68,7 +68,7 @@ Can be used as a **Spring Boot Starter** (library) or deployed as a **standalone
 - **Failure details on responses**: `failureType`, `providerMetadata` and the provider's `retryAfter` hint on `FAILED` responses (DD-31)
 - **Status view**: `NotificationService.find(tenantId, requestId)` and `findByIdempotencyKey(...)` over the shipped in-memory or JDBC audit store (DD-33)
 - **Recipient guard**: Opt-in allow-list with redirect or drop per channel, for non-production environments (DD-34)
-- **Rate Limiting**: Opt-in token-bucket throttle per `(tenant, caller, channel)` with `429 + Retry-After` (DD-12); per-channel default rules let operators bound SMS tighter than email without enumerating overrides (DD-23)
+- **Rate Limiting**: Opt-in token-bucket throttle per `(tenant, caller, channel)` with `429 + Retry-After` (DD-12); per-channel default rules let operators bound SMS tighter than email without enumerating overrides (DD-23); several bands, shared buckets and refunds (DD-30); `refill: interval` for provider quotas that reset per window (DD-40)
 - **Retries + DLQ**: Opt-in synchronous retry with classified failures (TRANSIENT/PERMANENT/UNKNOWN) and exponential backoff with jitter; pluggable dead-letter store SPI (DD-13); operator replay endpoint with `replayOf` chain (DD-15); per-channel `byChannel` retry rule overrides (DD-23)
 - **OpenAPI / Swagger**: Self-documenting via `/v3/api-docs` + `/swagger-ui` (springdoc, optional in library mode); schema published as a CI build artifact for client codegen
 - **Distributed mode**: Optional `notification-redis` module providing Redis-backed implementations of the idempotency, rate-limit, DLQ and delivery-event SPIs for multi-pod deployments (DD-14), or `notification-store-jdbc` for PostgreSQL-backed idempotency, DLQ and delivery events; pick the family with `notification.store.type`
@@ -76,6 +76,7 @@ Can be used as a **Spring Boot Starter** (library) or deployed as a **standalone
 - **Delivery event store**: Opt-in bounded `DeliveryEventStore` SPI for `GET /admin/delivery-events` queryable history; in-memory Caffeine default + Redis backend (DD-17); `?requestId=…` joins via audit so operators query by the id they already know (DD-18)
 - **Observability**: Per-SPI actuator health indicators with near-full DLQ alerting via `OUT_OF_SERVICE` (DD-21); Micrometer metrics across the send path (sends/retries/rate-limit/DLQ/delivery) for Prometheus or any Micrometer-compatible registry (DD-22)
 - **Template Engine**: FreeMarker templates with tenant-specific overrides
+- **Delivery truth**: The status view never moves a delivered message backwards and shows when it was handed on and read; `DeliveryEventStore.addOrThrow` reports a lost event; opt-in webhook tenant resolution handles each callback in the sender's tenant, and opt-in `fail-on-listener-error` lets the provider retry a callback that could not be stored (DD-39)
 - **Template store and admin API**: Opt-in runtime overrides of the template files, per tenant or for every tenant, with drafts, validated publish, versions, one-click restore, an audit trail, cross-replica cache eviction, and an optional REST API (DD-38)
 - **Pluggable Providers**: Add custom providers via Spring Bean or FQCN
 - **Dual Deployment**: Use as library (starter) or standalone Docker service
@@ -1866,6 +1867,7 @@ The host application supplies the `DataSource` and the JDBC driver.
 - **No rate limiter:** rate limiting stays on the in-memory Bucket4j limiter, or on Redis with `notification.redis.rate-limit.enabled=true`.
 - **Audit (since 1.2.1):** with `notification.audit.enabled=true` the audit records go to `<prefix>audit`; without it that table is not needed.
 - **Push devices (since 1.2.3):** with `notification.push.devices.enabled=true` the device registry is `<prefix>push_device`; without it that table is not needed.
+- **Provider message tenants (since 1.4.0):** with `notification.webhooks.tenant-resolution.enabled=true` the send path writes `<prefix>provider_message` and webhooks read it without a tenant; under row-level security see the module README. Without it that table is not needed.
 - **Template store (since 1.3.0):** with `notification.template.store.type=jdbc` the store uses `<prefix>template_version` and `<prefix>template_event` and a polling change feed; see [Template store and admin API](#template-store-and-admin-api). Without it those tables are not needed.
 - **Upgrading a 1.2.x schema:** the idempotency table gains an optional `fingerprint` column (DD-32).
   Without it the store logs one WARN at startup with the `ALTER TABLE` statement and keeps working without fingerprints; with `notification.idempotency.reject-key-reuse=true` startup fails with that statement instead.

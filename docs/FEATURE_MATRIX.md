@@ -296,6 +296,11 @@ All have an in-memory default; the stateful ones can move to Redis or PostgreSQL
 | **Recipient guard** | DD-34 | 🔵 Off | `notification.recipient-guard.enabled: true` + `channels.<channel>.allowed` | n/a | n/a | n/a |
 | **Template store** (runtime overrides, drafts, versions, restore) | DD-38 | 🔵 Off | `notification.template.store.type: memory` or `jdbc` (needs `legacy-helpers: false`) | `InMemoryTemplateStore` (one process) | None: memory or JDBC only | `JdbcTemplateStore` + `JdbcTemplateChangeFeed` (tables `<prefix>template_version`, `<prefix>template_event`) |
 | **Template admin REST API** | DD-38 | 🔵 Off | `notification.rest.admin.templates.enabled: true` (needs REST and a template store) | n/a | n/a | n/a |
+| **Status view precedence** (a failure never replaces a delivery; `providerSentAt`, `readAt`) | DD-39 | 🟢 On (with the status view) | always, when audit and delivery events are kept | n/a | n/a | n/a |
+| **Reported delivery event store failures** (`DeliveryEventStore.addOrThrow`) | DD-39 | 🟢 Available | call `addOrThrow`; the dispatcher does with `fail-on-listener-error` | `InMemoryDeliveryEventStore` | `RedisDeliveryEventStore` | `JdbcDeliveryEventStore` |
+| **Webhook tenant resolution** (callbacks handled in the sender's tenant) | DD-39 | 🔵 Off | `notification.webhooks.tenant-resolution.enabled: true` | `InMemoryProviderMessageTenantStore` (one process) | None: supply a `ProviderMessageTenantStore` | `JdbcProviderMessageTenantStore` (table `<prefix>provider_message`) |
+| **Fail on listener error** (HTTP 500 so the provider retries) | DD-39 | 🔵 Off | `notification.webhooks.fail-on-listener-error: true` | n/a | n/a | n/a |
+| **Interval refill per rate-limit band** | DD-40 | 🔵 Off (`greedy`) | `refill: interval` on a band or single-band rule | Bucket4j (in `notification-core`) | `RedisRateLimiter` | None: memory or Redis only |
 
 ### 3a. Idempotency (DD-10)
 
@@ -525,6 +530,27 @@ notification:
 `scope: channel` is applied after rule precedence, so a tenant override still applies to its tenant.
 `refund-unsent` gives the token back to the bucket the send consumed when the idempotency release policy released the key of a failed send, unless the failure is `AMBIGUOUS` or `UNKNOWN`.
 
+Since 1.4.0 (DD-40) a band refills per whole window with `refill: interval`:
+
+```yaml
+notification:
+  rate-limit:
+    by-channel:
+      sms:
+        bandwidths:
+          - capacity: 10
+            refill-tokens: 10
+            refill-period: 1m
+            refill: interval       # all 10 come back when the minute is over
+          - capacity: 1000
+            refill-tokens: 1000
+            refill-period: 1d      # greedy, the default
+```
+
+`refill` also works on the single-band form (next to `capacity`), where it counts as a single-band field and cannot be combined with `bandwidths`.
+Windows start when the bucket is created, not on the wall-clock minute.
+A Redis bucket keeps the configuration it was created with while it receives traffic; delete its keys to apply a changed rule at once.
+
 ### 3c. Retries + Dead-Letter Queue (DD-13 + DD-15 + DD-19 + DD-23)
 
 ```yaml
@@ -604,6 +630,23 @@ WhatsApp statuses map to `SENT`, `DELIVERED`, `READ`, `BOUNCED` and `FAILED_AT_P
 Query operator endpoints:
 - `GET /api/v1/admin/delivery-events`
 - `GET /api/v1/admin/delivery-events?requestId=req-abc` — joins via audit (DD-18)
+
+Since 1.4.0 (DD-39):
+
+```yaml
+notification:
+  webhooks:
+    fail-on-listener-error: false   # true: HTTP 500 when an event could not be stored, so the provider retries
+    tenant-resolution:
+      enabled: false                # true: remember each send's tenant and handle its callbacks in it
+      ttl: PT24H                    # how long a provider message's tenant is kept
+      max-entries: 100000           # in-memory store bound
+```
+
+- With `tenant-resolution.enabled`, the send path records `(provider, providerMessageId) -> tenant` in the `ProviderMessageTenantStore` of the store family (memory or JDBC; with Redis, declare your own bean), and the dispatcher binds that tenant as the `TenantContext` tenant while the store and listeners handle the callback.
+  A `DeliveryEventTenantResolver` bean of your own replaces the lookup and is used even with the switch off.
+- With `fail-on-listener-error`, the dispatcher writes the store with `DeliveryEventStore.addOrThrow`; a failing store, listener or resolver turns a `2xx` answer into `500` with `{"error":"webhook event could not be recorded"}`, after the other listeners ran.
+- The status view reports the furthest delivery step: `READ`, then `DELIVERED`, then a failure, then `SENT` or `UNKNOWN`; a failure after a delivery stays in the events but does not replace it.
 
 **FCM is not supported** — Firebase doesn't ship per-message webhooks today.
 The FCM provider reports invalid device tokens from the send response instead, as `BOUNCED` events to the same listeners and store (DD-24, DD-25).
@@ -688,6 +731,7 @@ notification:
 | Dead-letter queue | `JdbcDeadLetterStore` (claims leased with `FOR UPDATE SKIP LOCKED`) | `InMemoryDeadLetterStore` |
 | Delivery event store | `JdbcDeliveryEventStore` | `InMemoryDeliveryEventStore` |
 | Push device registry (1.2.3, `notification.push.devices.enabled=true`) | `JdbcPushDeviceRegistry` | `InMemoryPushDeviceRegistry` |
+| Provider message tenants (1.4.0, `notification.webhooks.tenant-resolution.enabled=true`) | `JdbcProviderMessageTenantStore` | `InMemoryProviderMessageTenantStore` |
 | Rate limiting | None: memory or Redis only | n/a |
 
 The host runs the migrations from the reference DDL in the jar (`db/postgresql/notification-store.sql`).
@@ -825,6 +869,7 @@ Optional<NotificationView> byKey = notificationService.findByIdempotencyKey("acm
 ```
 
 The view is the audit record joined with the latest delivery event: status, failure type, error code, scrubbed error message, provider message id, received/sent/delivered/failed/updated timestamps, recipient count, the caller's metadata, and `deliveryStatus` as text.
+Since 1.4.0 it also has `providerSentAt` and `readAt`, and `deliveryStatus` never moves backwards: a failure that arrives after `DELIVERED` or `READ` does not replace it (DD-39).
 It never contains recipient addresses.
 Both methods return empty while `notification.audit.enabled` is `false`.
 
@@ -1029,6 +1074,8 @@ spring:
 | `notification.rate-limit.overrides[*]` | — | Per `(tenant, caller, channel)` overrides |
 | `notification.rate-limit.<rule>.bandwidths[*]` | empty | Several `{capacity, refill-tokens, refill-period}` bands that must all allow; exclusive with the single-band fields (since 1.2.1, DD-30) |
 | `notification.rate-limit.<rule>.scope` | `tenant-caller` | `tenant-caller`: bucket per `(tenant, caller, channel)`; `channel`: one bucket per channel shared by every request the rule matches (since 1.2.1, DD-30) |
+| `notification.rate-limit.<rule>.refill` | `greedy` | `greedy` or `interval` (whole window at once) for the single-band form; exclusive with `bandwidths` (since 1.4.0, DD-40) |
+| `notification.rate-limit.<rule>.bandwidths[*].refill` | `greedy` | `greedy` or `interval` per band (since 1.4.0, DD-40) |
 | `notification.rate-limit.refund-unsent` | `false` | Refund the token of a failed send whose idempotency key the release policy released, unless `AMBIGUOUS` or `UNKNOWN` (since 1.2.1, DD-30, DD-32) |
 | `notification.retry.enabled` | `false` | Synchronous retry on transient failures |
 | `notification.retry.max-attempts` | `3` | Global attempts (incl. first try) |
@@ -1042,6 +1089,10 @@ spring:
 | `notification.webhooks.twilio.auth-token` | — | Required when verification on |
 | `notification.webhooks.ses.enabled` | `false` | SES delivery callbacks via SNS |
 | `notification.webhooks.ses.topic-arn` | — | Defense-in-depth topic match |
+| `notification.webhooks.fail-on-listener-error` | `false` | HTTP 500 when a callback's event could not be stored or a listener threw; the store is written with `addOrThrow` (since 1.4.0, DD-39) |
+| `notification.webhooks.tenant-resolution.enabled` | `false` | Record each send's provider message tenant and handle its callbacks in that tenant (since 1.4.0, DD-39) |
+| `notification.webhooks.tenant-resolution.ttl` | `PT24H` | How long the shipped stores keep a provider message's tenant (since 1.4.0) |
+| `notification.webhooks.tenant-resolution.max-entries` | `100000` | In-memory store bound (since 1.4.0) |
 | `notification.delivery-events.enabled` | `false` | Persistent delivery event store |
 | `notification.delivery-events.max-entries` | `5000` | In-memory bound |
 | `notification.redis.key-prefix` | `notification-svc` | Namespace on shared Redis |
