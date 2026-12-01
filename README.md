@@ -505,12 +505,12 @@ notification:
 ```
 
 ```java
-pushDeviceRegistry.register(new PushDeviceRegistration(null, userId, installationId, "recruiter",
+pushDeviceRegistry.register(new PushDeviceRegistration(null, userId, installationId, "shopper",
         PushPlatform.ANDROID, fcmToken, "en-IN", "Asia/Kolkata", null));
 
 notificationService.send(NotificationRequest.builder()
         .channel(Channel.PUSH)
-        .notificationType("NEW_MATCH")
+        .notificationType("PRICE_DROP")
         .recipient(PushRecipient.forUser(userId))
         .build());
 ```
@@ -527,9 +527,9 @@ notificationService.send(NotificationRequest.builder()
 A push template may carry sections; without them it renders as before:
 
 ```
-[TITLE]New match for ${jobTitle}[/TITLE]
-[BODY]${candidateName} matches ${score}%.[/BODY]
-[DATA key="deepLink"]app://jobs/${jobId}[/DATA]
+[TITLE]Price drop on ${productName}[/TITLE]
+[BODY]Now ${price}, down ${discount}%.[/BODY]
+[DATA key="deepLink"]app://products/${productId}[/DATA]
 ```
 
 The template is resolved by the engine's normal lookup; markers inside template data are plain text, and the caller's `data` wins over the template's.
