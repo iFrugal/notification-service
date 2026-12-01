@@ -35,7 +35,8 @@ public class JdbcProviderMessageTenantStore implements ProviderMessageTenantStor
     private final JdbcClient jdbc;
     private final long ttlMillis;
 
-    private final String recordSql;
+    private final String insertSql;
+    private final String replaceExpiredSql;
     private final String findSql;
     private final String purgeSql;
 
@@ -49,12 +50,17 @@ public class JdbcProviderMessageTenantStore implements ProviderMessageTenantStor
         this.ttlMillis = JdbcStoreSupport.millis(
                 JdbcStoreSupport.requirePositive(ttl, "notification.webhooks.tenant-resolution.ttl"));
         String t = tables.providerMessage();
-        this.recordSql = "INSERT INTO " + t + " AS m (provider_name, provider_message_id, tenant_id, created_at,"
+        // Two statements, not INSERT ... ON CONFLICT DO UPDATE ... WHERE: under row-level security
+        // PostgreSQL may check the UPDATE policies against the conflicting row before the WHERE
+        // (16.16 does, 16.15 did not), so an upsert can fail on a live row of another tenant
+        // instead of leaving it alone. A plain UPDATE skips rows its policies do not admit.
+        this.insertSql = "INSERT INTO " + t + " (provider_name, provider_message_id, tenant_id, created_at,"
                 + " expires_at) VALUES (:provider, :messageId, :tenant, :createdAt, "
                 + JdbcStoreSupport.nowPlusMillis("ttl") + ")"
-                + " ON CONFLICT (provider_name, provider_message_id) DO UPDATE SET tenant_id = EXCLUDED.tenant_id,"
-                + " created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at"
-                + " WHERE m.expires_at <= now()";
+                + " ON CONFLICT (provider_name, provider_message_id) DO NOTHING";
+        this.replaceExpiredSql = "UPDATE " + t + " SET tenant_id = :tenant, created_at = :createdAt, expires_at = "
+                + JdbcStoreSupport.nowPlusMillis("ttl")
+                + " WHERE provider_name = :provider AND provider_message_id = :messageId AND expires_at <= now()";
         this.findSql = "SELECT provider_name, provider_message_id, tenant_id, created_at FROM " + t
                 + " WHERE provider_name = :provider AND provider_message_id = :messageId AND expires_at > now()";
         this.purgeSql = "DELETE FROM " + t + " WHERE (provider_name, provider_message_id) IN"
@@ -62,10 +68,24 @@ public class JdbcProviderMessageTenantStore implements ProviderMessageTenantStor
                 + " WHERE expires_at <= now() LIMIT :limit FOR UPDATE SKIP LOCKED)";
     }
 
+    /**
+     * Insert the mapping; when a row for the message exists, replace it only if it has
+     * expired. A live row, of any tenant, is left as it is and is not an error.
+     *
+     * @throws org.springframework.dao.DataAccessException when the database refuses the
+     *         write, for example a row-level security policy that does not admit the
+     *         mapping's tenant; the send path logs and swallows it
+     */
     @Override
     public void record(ProviderMessageTenant mapping) {
         Objects.requireNonNull(mapping, "mapping");
-        jdbc.sql(recordSql)
+        if (write(insertSql, mapping) == 0) {
+            write(replaceExpiredSql, mapping);
+        }
+    }
+
+    private int write(String sql, ProviderMessageTenant mapping) {
+        return jdbc.sql(sql)
                 .param("provider", mapping.providerName(), Types.VARCHAR)
                 .param("messageId", mapping.providerMessageId(), Types.VARCHAR)
                 .param("tenant", mapping.tenantId(), Types.VARCHAR)

@@ -394,7 +394,7 @@ CREATE POLICY provider_message_lookup ON notification_provider_message FOR SELEC
 -- The send path writes its own tenant only.
 CREATE POLICY provider_message_insert ON notification_provider_message FOR INSERT
   WITH CHECK (tenant_id = current_setting('app.tenant', true));
--- A new send may take over an expired row of any tenant (the insert is an upsert of expired rows only).
+-- A new send may take over an expired row of any tenant (record() updates expired rows only).
 CREATE POLICY provider_message_replace ON notification_provider_message FOR UPDATE
   USING (expires_at <= now())
   WITH CHECK (tenant_id = current_setting('app.tenant', true));
@@ -402,7 +402,7 @@ CREATE POLICY provider_message_replace ON notification_provider_message FOR UPDA
 CREATE POLICY provider_message_purge ON notification_provider_message FOR DELETE USING (expires_at <= now());
 ```
 
-A live row of another tenant is never touched: the upsert only updates rows whose `expires_at` has passed.
+A live row of another tenant is never touched: `record` inserts with `ON CONFLICT DO NOTHING` and then updates only a row whose `expires_at` has passed; under these policies a live row is simply not updated, without an error.
 If your policy cannot allow a tenant-less read, declare your own `ProviderMessageTenantStore` or `DeliveryEventTenantResolver` bean, for example one that reads through a security-definer function.
 
 ## Push devices (since 1.2.3)

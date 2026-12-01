@@ -30,9 +30,11 @@ public interface ProviderMessageTenantStore {
      * message id belongs to one send, and a second claim must not move it to
      * another tenant. An expired one is replaced.
      *
-     * <p>Called on the send path after the provider answered. The service
-     * logs and swallows a failure, so a store outage never fails a send, but
-     * implementations should not throw.
+     * <p>Called on the send path after the provider answered. An
+     * implementation may throw when the backend refuses or fails the write
+     * (an outage, a row-level security policy); the send path logs and
+     * swallows it, so a store error never fails a send. A live mapping that
+     * is kept is not an error and must not throw.
      *
      * @param mapping the mapping, never {@code null}
      */

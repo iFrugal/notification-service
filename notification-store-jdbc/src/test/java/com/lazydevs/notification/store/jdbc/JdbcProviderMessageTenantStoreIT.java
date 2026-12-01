@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -189,7 +190,8 @@ class JdbcProviderMessageTenantStoreIT {
             assertThatThrownBy(() -> acme.record(mapping("ses", "m-1", "globex")))
                     .isInstanceOf(DataAccessException.class);
             acme.record(mapping("ses", "m-1", "acme"));
-            globex.record(mapping("ses", "m-1", "globex"));
+            // A live row of another tenant is kept, and that is not an error.
+            assertThatCode(() -> globex.record(mapping("ses", "m-1", "globex"))).doesNotThrowAnyException();
 
             assertThat(globex.find("ses", "m-1")).get().extracting(ProviderMessageTenant::tenantId)
                     .isEqualTo("acme");

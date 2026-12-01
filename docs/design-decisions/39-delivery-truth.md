@@ -148,7 +148,9 @@ CREATE INDEX IF NOT EXISTS notification_provider_message_expires_at_idx ON notif
 ```
 
 `expires_at` is the database's `now()` plus the TTL, database time as in the other JDBC stores.
-The insert is `ON CONFLICT (provider_name, provider_message_id) DO UPDATE ... WHERE expires_at <= now()`, so only an expired row is replaced.
+`record` is `INSERT ... ON CONFLICT (provider_name, provider_message_id) DO NOTHING`, followed, when nothing was inserted, by `UPDATE ... WHERE expires_at <= now()`, so only an expired row is replaced and a live row of any tenant is left alone without an error.
+It is deliberately not one `INSERT ... ON CONFLICT DO UPDATE ... WHERE`: under row-level security PostgreSQL may check the `UPDATE` policies against the conflicting row before that `WHERE` (16.16 does, 16.15 did not), which would turn "keep the live row" into an error.
+A write the database refuses (an outage, a policy that does not admit the tenant) throws a `DataAccessException`; the send path logs and swallows it.
 Expired rows are purged by `JdbcStorePurger` with the other tables.
 
 #### Row-level security
