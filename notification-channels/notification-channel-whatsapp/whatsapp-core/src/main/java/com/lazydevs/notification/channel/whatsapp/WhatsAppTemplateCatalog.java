@@ -37,9 +37,6 @@ import java.util.Set;
  */
 public class WhatsAppTemplateCatalog implements TemplateCatalog {
 
-    /** Channel of the catalog's templates. */
-    public static final String CHANNEL = "whatsapp";
-
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final WhatsAppTemplateRegistry registry;
@@ -63,7 +60,7 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
 
     @Override
     public String channel() {
-        return CHANNEL;
+        return StoreBackedWhatsAppTemplateRegistry.CHANNEL;
     }
 
     @Override

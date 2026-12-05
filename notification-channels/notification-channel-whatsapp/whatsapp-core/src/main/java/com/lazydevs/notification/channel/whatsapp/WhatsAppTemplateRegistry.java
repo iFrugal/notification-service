@@ -78,11 +78,12 @@ public interface WhatsAppTemplateRegistry {
     }
 
     /**
-     * Whether {@code tenantId} names the default layer: {@code null}, blank or {@value #DEFAULT_TENANT}.
+     * Whether {@code tenantId} names the default layer: {@code null} or {@value #DEFAULT_TENANT}.
+     * Any other value, blank included, is a tenant of its own, as in {@link #find}.
      *
      * @since 1.6.0
      */
     static boolean isDefaultTenant(String tenantId) {
-        return tenantId == null || tenantId.isBlank() || DEFAULT_TENANT.equals(tenantId);
+        return tenantId == null || DEFAULT_TENANT.equals(tenantId);
     }
 }

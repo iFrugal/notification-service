@@ -244,8 +244,8 @@ class TemplateAdminServiceCatalogTest {
 
     @Test
     void optionsRefuseTwoCatalogsForOneChannel() {
-        assertThatThrownBy(() -> new TemplateAdminService.Options(Set.of(), 10, 1, List.of(),
-                List.of(whatsapp(), new FixedCatalog("whatsapp", Map.of()))))
+        List<TemplateCatalog> twoForWhatsApp = List.of(whatsapp(), new FixedCatalog("whatsapp", Map.of()));
+        assertThatThrownBy(() -> new TemplateAdminService.Options(Set.of(), 10, 1, List.of(), twoForWhatsApp))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("whatsapp");
         assertThat(new TemplateAdminService.Options(Set.of(), 10, 1).catalogs()).isEmpty();

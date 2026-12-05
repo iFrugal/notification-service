@@ -255,4 +255,20 @@ class StoreBackedWhatsAppTemplateRegistryTest {
         assertThat(overCustom.listOwn("acme")).isEmpty();
         assertThat(overCustom.tenants()).isEmpty();
     }
+
+    @Test
+    void listing_tenantsAgreeWithTheCachedBindings() {
+        publish("initech", "ORDER", BINDING.formatted("store_initech"));
+        assertThat(registry.listOwn("initech")).containsKey("ORDER");
+
+        // The approval changes in the store, but the change feed has not evicted the key yet
+        memory.updateApproval(TemplateKey.of("initech", "whatsapp", "ORDER"), 1, TemplateApprovalStatus.PAUSED,
+                null, null, "sys");
+        assertThat(registry.listOwn("initech")).containsKey("ORDER");
+        assertThat(registry.tenants()).contains("initech");
+
+        registry.allTemplatesChanged();
+        assertThat(registry.listOwn("initech")).isEmpty();
+        assertThat(registry.tenants()).doesNotContain("initech");
+    }
 }

@@ -84,6 +84,20 @@ class PropertiesWhatsAppTemplateRegistryTest {
     }
 
     @Test
+    void listing_treatsABlankTenantAsFindDoes() {
+        WhatsAppProperties properties = properties("default", "order", template("default_order", "en", List.of()));
+        properties.getTemplates().put(" ", new LinkedHashMap<>(Map.of("order", template("blank_order", "en", List.of()))));
+        PropertiesWhatsAppTemplateRegistry registry = new PropertiesWhatsAppTemplateRegistry(properties);
+
+        assertThat(registry.find(" ", "order")).get().extracting(WhatsAppTemplateBinding::name).isEqualTo("blank_order");
+        assertThat(registry.list(" ").get("order").name()).isEqualTo("blank_order");
+        assertThat(registry.listOwn(" ")).containsOnlyKeys("order");
+        assertThat(WhatsAppTemplateRegistry.isDefaultTenant(" ")).isFalse();
+        assertThat(WhatsAppTemplateRegistry.isDefaultTenant("default")).isTrue();
+        assertThat(WhatsAppTemplateRegistry.isDefaultTenant(null)).isTrue();
+    }
+
+    @Test
     void listing_withoutTemplates_isEmpty() {
         PropertiesWhatsAppTemplateRegistry registry = new PropertiesWhatsAppTemplateRegistry(new WhatsAppProperties());
 

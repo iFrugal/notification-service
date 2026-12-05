@@ -119,14 +119,14 @@ public class StoreBackedWhatsAppTemplateRegistry implements WhatsAppTemplateRegi
     }
 
     /**
-     * The fallback's tenants, plus the tenants with a published binding in the store whose
-     * approval status is sendable.
+     * The fallback's tenants, plus the tenants with a published store binding that is sendable,
+     * judged by the same cached lookup as {@link #find} and {@link #listOwn}.
      */
     @Override
     public Set<String> tenants() {
         Set<String> tenants = new TreeSet<>(fallback.tenants());
         for (TemplateSummary summary : publishedSummaries()) {
-            if (!summary.key().isDefaultLayer() && summary.published().isSendable()) {
+            if (!summary.key().isDefaultLayer() && stored(summary.key()).binding() != null) {
                 tenants.add(summary.key().tenantId());
             }
         }
@@ -144,21 +144,24 @@ public class StoreBackedWhatsAppTemplateRegistry implements WhatsAppTemplateRegi
         boolean defaults = WhatsAppTemplateRegistry.isDefaultTenant(tenantId);
         if (defaults || TemplateKey.isValidSegment(tenantId)) {
             String layer = defaults ? null : tenantId;
-            for (TemplateSummary summary : publishedSummaries()) {
-                if (!Objects.equals(summary.key().tenantId(), layer)) {
-                    continue;
-                }
-                Stored stored = stored(summary.key());
-                if (stored.exists()) {
-                    if (stored.binding() == null) {
-                        own.remove(summary.key().templateId());
-                    } else {
-                        own.put(summary.key().templateId(), stored.binding());
-                    }
-                }
-            }
+            publishedSummaries().stream()
+                    .filter(summary -> Objects.equals(summary.key().tenantId(), layer))
+                    .forEach(summary -> overlay(own, summary.key()));
         }
         return Collections.unmodifiableMap(own);
+    }
+
+    /** Put the store's binding of {@code key} over {@code own}, or remove the id when it is not sendable. */
+    private void overlay(Map<String, WhatsAppTemplateBinding> own, TemplateKey key) {
+        Stored stored = stored(key);
+        if (!stored.exists()) {
+            return;
+        }
+        if (stored.binding() == null) {
+            own.remove(key.templateId());
+        } else {
+            own.put(key.templateId(), stored.binding());
+        }
     }
 
     /** What {@link #find} returns for every id the fallback or the store (this tenant or default) knows. */

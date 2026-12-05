@@ -25,10 +25,10 @@ Three read-only default methods on `WhatsAppTemplateRegistry`:
 default Set<String> tenants()                                    // tenants with bindings of their own
 default Map<String, WhatsAppTemplateBinding> listOwn(String tenantId)  // exactly one layer, no fallback
 default Map<String, WhatsAppTemplateBinding> list(String tenantId)     // effective set for the tenant
-static boolean isDefaultTenant(String tenantId)                  // null, blank or "default"
+static boolean isDefaultTenant(String tenantId)                  // null or "default"
 ```
 
-- `null`, blank and `default` all name the default layer.
+- `null` and `default` name the default layer; any other value, blank included, is a tenant, exactly as `find` treats it.
 - Maps are keyed by logical template id and sorted by it.
 - `list` is defined by `find`: `list(t).get(id)` equals `find(t, id).orElse(null)` for every id.
   Its default overlays `listOwn(t)` on `listOwn(null)`, which is exactly what a plain tenant-then-default `find` does.
@@ -41,7 +41,7 @@ static boolean isDefaultTenant(String tenantId)                  // null, blank 
 
 - `list(t)` collects every id the fallback lists for `t` or the store has published for `t` or the default layer, and keeps what `find(t, id)` returns, so the two cannot disagree, including the subtle cases (a tenant's YAML binding beats a default store binding; with a custom fallback the store's default binding is consulted before the fallback).
 - `listOwn(t)` applies the per-level rule: a published store binding of that level replaces the fallback's; one that is not sendable (approval status other than `APPROVED` or untracked) or does not parse removes it, as `find` would.
-- `tenants()` is the fallback's tenants plus the store tenants with a sendable published binding.
+- `tenants()` is the fallback's tenants plus the store tenants with a sendable published binding, judged through the same cache as `find` and `listOwn`, so the three agree while an approval change is still in flight.
 - Store lookups go through the same cache as `find`; the list of ids comes from `TemplateStore.summaries` on every call, which is an admin operation, never the send path.
 - A new `fallback()` accessor returns the registry consulted after the store.
 
