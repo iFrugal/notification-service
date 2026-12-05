@@ -6,18 +6,24 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.lazydevs.notification.api.template.TemplateChangeListener;
+import com.lazydevs.notification.api.template.TemplateFilter;
 import com.lazydevs.notification.api.template.TemplateKey;
 import com.lazydevs.notification.api.template.TemplateStore;
+import com.lazydevs.notification.api.template.TemplateSummary;
 import com.lazydevs.notification.api.template.TemplateVersion;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * {@link WhatsAppTemplateRegistry} that reads bindings published in the template store
@@ -37,6 +43,12 @@ import java.util.Optional;
  *
  * <p>{@link #find} runs on every send, so store lookups are cached; the template change feed
  * drops changed keys through {@link #templateChanged}.
+ *
+ * <p>The listing (DD-44) merges the store's published bindings over the fallback's with the
+ * same rules: {@link #list} holds exactly what {@link #find} returns per template id, and
+ * {@link #listOwn} applies the per-level rule, so a published binding that is not sendable
+ * hides the fallback's binding of that level instead of being listed. Listing reads the
+ * store's summaries on every call; it is meant for admin screens, not the send path.
  *
  * @since 1.3.0
  */
@@ -99,6 +111,82 @@ public class StoreBackedWhatsAppTemplateRegistry implements WhatsAppTemplateRegi
             return Optional.ofNullable(defaults.binding());
         }
         return fallback.find(tenantId, templateId);
+    }
+
+    /** The registry consulted after the store, usually the YAML one. */
+    public WhatsAppTemplateRegistry fallback() {
+        return fallback;
+    }
+
+    /**
+     * The fallback's tenants, plus the tenants with a published store binding that is sendable,
+     * judged by the same cached lookup as {@link #find} and {@link #listOwn}.
+     */
+    @Override
+    public Set<String> tenants() {
+        Set<String> tenants = new TreeSet<>(fallback.tenants());
+        for (TemplateSummary summary : publishedSummaries()) {
+            if (!summary.key().isDefaultLayer() && stored(summary.key()).binding() != null) {
+                tenants.add(summary.key().tenantId());
+            }
+        }
+        return Collections.unmodifiableSet(tenants);
+    }
+
+    /**
+     * The fallback's bindings of this level, with the store's published bindings of the same
+     * level over them; a published binding that is not sendable or does not parse removes the
+     * fallback's binding of that id, as {@link #find} does.
+     */
+    @Override
+    public Map<String, WhatsAppTemplateBinding> listOwn(String tenantId) {
+        Map<String, WhatsAppTemplateBinding> own = new TreeMap<>(fallback.listOwn(tenantId));
+        boolean defaults = WhatsAppTemplateRegistry.isDefaultTenant(tenantId);
+        if (defaults || TemplateKey.isValidSegment(tenantId)) {
+            String layer = defaults ? null : tenantId;
+            publishedSummaries().stream()
+                    .filter(summary -> Objects.equals(summary.key().tenantId(), layer))
+                    .forEach(summary -> overlay(own, summary.key()));
+        }
+        return Collections.unmodifiableMap(own);
+    }
+
+    /** Put the store's binding of {@code key} over {@code own}, or remove the id when it is not sendable. */
+    private void overlay(Map<String, WhatsAppTemplateBinding> own, TemplateKey key) {
+        Stored stored = stored(key);
+        if (!stored.exists()) {
+            return;
+        }
+        if (stored.binding() == null) {
+            own.remove(key.templateId());
+        } else {
+            own.put(key.templateId(), stored.binding());
+        }
+    }
+
+    /** What {@link #find} returns for every id the fallback or the store (this tenant or default) knows. */
+    @Override
+    public Map<String, WhatsAppTemplateBinding> list(String tenantId) {
+        Set<String> ids = new TreeSet<>(fallback.list(tenantId).keySet());
+        String tenant = WhatsAppTemplateRegistry.isDefaultTenant(tenantId) ? null : tenantId;
+        for (TemplateSummary summary : publishedSummaries()) {
+            String layer = summary.key().tenantId();
+            if (layer == null || layer.equals(tenant)) {
+                ids.add(summary.key().templateId());
+            }
+        }
+        Map<String, WhatsAppTemplateBinding> effective = new TreeMap<>();
+        for (String id : ids) {
+            find(tenantId, id).ifPresent(binding -> effective.put(id, binding));
+        }
+        return Collections.unmodifiableMap(effective);
+    }
+
+    /** The store's root-locale WhatsApp entries that have a published version. */
+    private List<TemplateSummary> publishedSummaries() {
+        return store.summaries(new TemplateFilter(CHANNEL, null)).stream()
+                .filter(summary -> summary.published() != null && summary.key().locale().isEmpty())
+                .toList();
     }
 
     /** The YAML binding of exactly this tenant, when the fallback is the YAML registry. */

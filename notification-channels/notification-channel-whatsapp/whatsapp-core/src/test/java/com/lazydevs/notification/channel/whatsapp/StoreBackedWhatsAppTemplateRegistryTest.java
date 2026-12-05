@@ -161,4 +161,114 @@ class StoreBackedWhatsAppTemplateRegistryTest {
         assertThat(name("acme", "not a key")).isEmpty();
         assertThat(lookups.get()).isZero();
     }
+
+    private Map<String, String> names(Map<String, WhatsAppTemplateBinding> bindings) {
+        Map<String, String> names = new java.util.TreeMap<>();
+        bindings.forEach((id, binding) -> names.put(id, binding.name()));
+        return names;
+    }
+
+    private void assertListMatchesFind(String tenant) {
+        Map<String, WhatsAppTemplateBinding> listed = registry.list(tenant);
+        for (String id : List.of("ORDER", "YAML_ONLY", "STORE_ONLY", "ACME_ONLY", "NONE")) {
+            assertThat(Optional.ofNullable(listed.get(id))).as(tenant + "/" + id).isEqualTo(registry.find(tenant, id));
+        }
+    }
+
+    @Test
+    void listing_mergesStoreOverYamlPerLevel() {
+        assertThat(names(registry.list("globex"))).containsExactly(
+                Map.entry("ORDER", "yaml_default"), Map.entry("YAML_ONLY", "yaml_only"));
+        assertThat(registry.tenants()).containsExactly("acme", "acme corp");
+
+        publish(null, "ORDER", BINDING.formatted("store_default"));
+        publish(null, "STORE_ONLY", BINDING.formatted("store_only"));
+        publish("acme", "ACME_ONLY", BINDING.formatted("store_acme_only"));
+        publish("initech", "ORDER", BINDING.formatted("store_initech"));
+
+        assertThat(names(registry.list("acme"))).containsExactly(
+                Map.entry("ACME_ONLY", "store_acme_only"), Map.entry("ORDER", "yaml_acme"),
+                Map.entry("STORE_ONLY", "store_only"), Map.entry("YAML_ONLY", "yaml_only"));
+        assertThat(names(registry.list("globex"))).containsExactly(
+                Map.entry("ORDER", "store_default"), Map.entry("STORE_ONLY", "store_only"),
+                Map.entry("YAML_ONLY", "yaml_only"));
+        assertThat(names(registry.list(null))).isEqualTo(names(registry.list("globex")));
+        assertThat(names(registry.list("initech"))).containsEntry("ORDER", "store_initech");
+        assertThat(names(registry.list("acme corp"))).containsEntry("ORDER", "yaml_acme_corp");
+
+        assertThat(names(registry.listOwn("acme"))).containsExactly(
+                Map.entry("ACME_ONLY", "store_acme_only"), Map.entry("ORDER", "yaml_acme"));
+        assertThat(names(registry.listOwn(null))).containsExactly(
+                Map.entry("ORDER", "store_default"), Map.entry("STORE_ONLY", "store_only"),
+                Map.entry("YAML_ONLY", "yaml_only"));
+        assertThat(names(registry.listOwn("acme corp"))).containsExactly(Map.entry("ORDER", "yaml_acme_corp"));
+        assertThat(registry.tenants()).containsExactly("acme", "acme corp", "initech");
+        for (String tenant : java.util.Arrays.asList("acme", "globex", "initech", "acme corp", null)) {
+            assertListMatchesFind(tenant);
+        }
+    }
+
+    @Test
+    void listing_appliesTheSendabilityRuleOfFind() {
+        publish(null, "ORDER", BINDING.formatted("store_default"));
+        publish("acme", "ORDER", BINDING.formatted("store_acme"));
+        publish("initech", "ORDER", BINDING.formatted("store_initech"));
+        TemplateKey defaults = TemplateKey.of(null, "whatsapp", "ORDER");
+        TemplateKey acme = TemplateKey.of("acme", "whatsapp", "ORDER");
+        memory.updateApproval(defaults, 1, TemplateApprovalStatus.REJECTED, null, "bad", "sys");
+        memory.updateApproval(acme, 1, TemplateApprovalStatus.PAUSED, null, null, "sys");
+        memory.updateApproval(TemplateKey.of("initech", "whatsapp", "ORDER"), 1, TemplateApprovalStatus.SUBMITTED,
+                null, null, "sys");
+        registry.allTemplatesChanged();
+
+        assertThat(registry.list("globex")).as("a rejected default hides the YAML default").doesNotContainKey("ORDER");
+        assertThat(registry.list("acme")).as("a paused tenant binding hides its YAML, not only the store one")
+                .doesNotContainKey("ORDER");
+        assertThat(registry.listOwn(null)).doesNotContainKey("ORDER").containsKey("YAML_ONLY");
+        assertThat(registry.listOwn("acme")).isEmpty();
+        assertThat(registry.tenants()).as("a tenant with only unsendable store bindings is not added")
+                .containsExactly("acme", "acme corp");
+        for (String tenant : java.util.Arrays.asList("acme", "globex", "initech", null)) {
+            assertListMatchesFind(tenant);
+        }
+
+        memory.updateApproval(defaults, 1, TemplateApprovalStatus.APPROVED, null, null, "sys");
+        registry.templateChanged(defaults);
+        assertThat(names(registry.list("globex"))).containsEntry("ORDER", "store_default");
+
+        publish(null, "STORE_ONLY", "not json");
+        assertThat(registry.list("globex")).as("a binding that does not parse is not listed")
+                .doesNotContainKey("STORE_ONLY");
+        assertListMatchesFind("globex");
+    }
+
+    @Test
+    void listing_overACustomFallback() {
+        WhatsAppTemplateRegistry findOnly = (tenant, id) -> Optional.empty();
+        StoreBackedWhatsAppTemplateRegistry overCustom = new StoreBackedWhatsAppTemplateRegistry(memory, findOnly,
+                Duration.ZERO, 0);
+        publish(null, "ORDER", BINDING.formatted("store_default"));
+
+        assertThat(overCustom.fallback()).isSameAs(findOnly);
+        assertThat(names(overCustom.list("acme"))).containsExactly(Map.entry("ORDER", "store_default"));
+        assertThat(names(overCustom.listOwn(null))).containsExactly(Map.entry("ORDER", "store_default"));
+        assertThat(overCustom.listOwn("acme")).isEmpty();
+        assertThat(overCustom.tenants()).isEmpty();
+    }
+
+    @Test
+    void listing_tenantsAgreeWithTheCachedBindings() {
+        publish("initech", "ORDER", BINDING.formatted("store_initech"));
+        assertThat(registry.listOwn("initech")).containsKey("ORDER");
+
+        // The approval changes in the store, but the change feed has not evicted the key yet
+        memory.updateApproval(TemplateKey.of("initech", "whatsapp", "ORDER"), 1, TemplateApprovalStatus.PAUSED,
+                null, null, "sys");
+        assertThat(registry.listOwn("initech")).containsKey("ORDER");
+        assertThat(registry.tenants()).contains("initech");
+
+        registry.allTemplatesChanged();
+        assertThat(registry.listOwn("initech")).isEmpty();
+        assertThat(registry.tenants()).doesNotContain("initech");
+    }
 }

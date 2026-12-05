@@ -26,7 +26,9 @@ import com.lazydevs.notification.core.template.NotificationTemplateEngine;
 import freemarker.template.TemplateException;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -52,6 +54,13 @@ import java.util.stream.Collectors;
  * <p>
  * The service does not authenticate or authorise: the host decides who may call what, and
  * passes the actor's name.
+ * <p>
+ * {@link TemplateCatalog}s add read-only templates that are not FreeMarker files, such as
+ * WhatsApp bindings from configuration (DD-44). They are shown like built-in files: in
+ * {@link #list} as {@code builtIn} and {@code builtInTenants}, in {@link #tenantOverrides} as
+ * a tenant entry without a published version or a draft, and in {@link #get} as the layer's
+ * built-in content. A catalog entry takes the place of a built-in file with the same key, as
+ * a binding takes the place of the FreeMarker fallback on the send path.
  *
  * @since 1.3.0
  */
@@ -83,10 +92,14 @@ public class TemplateAdminService {
      * @param renderers        the send path's channel renderers, such as the push renderer with
      *                         its {@code [TITLE]} and {@code [DATA]} sections; a FreeMarker
      *                         template of a channel with one is previewed and validated through it
+     * @param catalogs         read-only templates that are not files (DD-44), at most one per channel
      */
     public record Options(Set<String> editableChannels, int maxContentBytes, int eventLimit,
-                          List<ChannelContentRenderer> renderers) {
+                          List<ChannelContentRenderer> renderers, List<TemplateCatalog> catalogs) {
 
+        /**
+         * @throws IllegalArgumentException when a limit is not positive, or two catalogs serve one channel
+         */
         public Options {
             editableChannels = editableChannels == null ? Set.of()
                     : editableChannels.stream().map(c -> c.toLowerCase(Locale.ROOT))
@@ -96,6 +109,20 @@ public class TemplateAdminService {
                 throw new IllegalArgumentException("eventLimit must be positive, got " + eventLimit);
             }
             renderers = renderers == null ? List.of() : List.copyOf(renderers);
+            catalogs = catalogs == null ? List.of() : List.copyOf(catalogs);
+            Set<String> catalogChannels = new HashSet<>();
+            for (TemplateCatalog catalog : catalogs) {
+                String channel = Objects.requireNonNull(catalog.channel(), "catalog channel").toLowerCase(Locale.ROOT);
+                if (!catalogChannels.add(channel)) {
+                    throw new IllegalArgumentException("More than one template catalog for channel " + channel);
+                }
+            }
+        }
+
+        /** Without template catalogs. */
+        public Options(Set<String> editableChannels, int maxContentBytes, int eventLimit,
+                       List<ChannelContentRenderer> renderers) {
+            this(editableChannels, maxContentBytes, eventLimit, renderers, List.of());
         }
 
         /** Without channel renderers. */
@@ -106,6 +133,11 @@ public class TemplateAdminService {
         /** The renderer for {@code channel}, or {@code null}. */
         ChannelContentRenderer renderer(Channel channel) {
             return renderers.stream().filter(r -> r.channel() == channel).findFirst().orElse(null);
+        }
+
+        /** The catalog for {@code channel}, or {@code null}. */
+        TemplateCatalog catalog(String channel) {
+            return catalogs.stream().filter(c -> c.channel().equalsIgnoreCase(channel)).findFirst().orElse(null);
         }
 
         /** The defaults: email, SMS and push editable, 256 KiB, 500 events. */
@@ -170,7 +202,50 @@ public class TemplateAdminService {
         store.summaries(new TemplateFilter(wanted, null)).stream()
                 .filter(summary -> summary.key().locale().isEmpty())
                 .forEach(summary -> entry(entries, summary.key()).addStored(summary));
+        catalogKeys(wanted, null, true).forEach(key -> entry(entries, key).addBuiltIn(key));
         return entries.values().stream().map(e -> e.toItem(isEditable(e.channel))).toList();
+    }
+
+    /**
+     * Keys of the catalogs' entries that can be template keys, optionally of one channel and
+     * template id, from the tenant layers and, with {@code withDefaultLayer}, the default layer.
+     */
+    private List<TemplateKey> catalogKeys(String channel, String templateId, boolean withDefaultLayer) {
+        List<TemplateKey> keys = new ArrayList<>();
+        for (TemplateCatalog catalog : options.catalogs()) {
+            String catalogChannel = catalog.channel().toLowerCase(Locale.ROOT);
+            if (channel != null && !channel.equals(catalogChannel)) {
+                continue;
+            }
+            if (withDefaultLayer) {
+                addCatalogKeys(keys, catalog, null, catalogChannel, templateId);
+            }
+            for (String tenant : catalog.tenants()) {
+                if (TemplateKey.isValidSegment(tenant) && !TemplateKey.DEFAULT_TENANT.equals(tenant)) {
+                    addCatalogKeys(keys, catalog, tenant, catalogChannel, templateId);
+                }
+            }
+        }
+        return keys;
+    }
+
+    private static void addCatalogKeys(List<TemplateKey> keys, TemplateCatalog catalog, String tenant,
+                                       String channel, String templateId) {
+        catalog.templates(tenant).keySet().stream()
+                .filter(id -> TemplateKey.isValidSegment(id) && (templateId == null || templateId.equals(id)))
+                .forEach(id -> keys.add(TemplateKey.of(tenant, channel, id)));
+    }
+
+    /** This layer's own baseline: a catalog entry, else a built-in file. */
+    private Optional<TemplateDocument> builtInOf(TemplateKey key) {
+        TemplateCatalog catalog = options.catalog(key.channel());
+        if (catalog != null && key.locale().isEmpty()) {
+            String content = catalog.templates(key.tenantId()).get(key.templateId());
+            if (content != null) {
+                return Optional.of(TemplateDocument.builtIn(key.name(), content, -1));
+            }
+        }
+        return builtIn.find(key);
     }
 
     private static ListEntry entry(Map<String, ListEntry> entries, TemplateKey key) {
@@ -183,7 +258,9 @@ public class TemplateAdminService {
     }
 
     /**
-     * Tenant-layer store entries, across tenants as far as the store lets this session see them.
+     * Tenant-layer store entries, across tenants as far as the store lets this session see them,
+     * plus the catalogs' tenant entries without a store entry, as summaries with neither a
+     * published version nor a draft (DD-44).
      *
      * @param channel    only this channel; {@code null} for all
      * @param templateId only this template; {@code null} for all
@@ -191,11 +268,17 @@ public class TemplateAdminService {
     public List<TemplateSummary> tenantOverrides(String channel, String templateId) {
         String wantedChannel = blankToNull(channel);
         String wantedId = templateId == null || templateId.isBlank() ? null : templateId;
-        return store.summaries(new TemplateFilter(wantedChannel, wantedId)).stream()
+        List<TemplateSummary> overrides = new ArrayList<>(store.summaries(new TemplateFilter(wantedChannel, wantedId))
+                .stream()
                 .filter(summary -> !summary.key().isDefaultLayer())
-                .sorted(Comparator.comparing((TemplateSummary s) -> s.key().tenantId())
-                        .thenComparing(s -> s.key().name()))
-                .toList();
+                .toList());
+        Set<TemplateKey> stored = overrides.stream().map(TemplateSummary::key).collect(Collectors.toSet());
+        catalogKeys(wantedChannel, wantedId, false).stream()
+                .filter(key -> !stored.contains(key))
+                .forEach(key -> overrides.add(new TemplateSummary(key, null, null)));
+        overrides.sort(Comparator.comparing((TemplateSummary s) -> s.key().tenantId())
+                .thenComparing(s -> s.key().name()));
+        return List.copyOf(overrides);
     }
 
     /**
@@ -206,7 +289,7 @@ public class TemplateAdminService {
     public TemplateDetail get(TemplateKey key) {
         Optional<TemplateVersion> published = store.findPublished(key);
         Optional<TemplateVersion> draft = store.findDraft(key);
-        Optional<TemplateDocument> ownBuiltIn = builtIn.find(key);
+        Optional<TemplateDocument> ownBuiltIn = builtInOf(key);
 
         Layer inherited = inherited(key, ownBuiltIn);
         Layer effective = published.map(v -> new Layer(key.isDefaultLayer()
@@ -239,7 +322,7 @@ public class TemplateAdminService {
                 return new Layer(TemplateLayerSource.DEFAULT_OVERRIDE, defaultOverride.get().content(),
                         defaultOverride.get().version());
             }
-            return builtIn.find(defaults)
+            return builtInOf(defaults)
                     .map(d -> new Layer(TemplateLayerSource.DEFAULT_BUILT_IN, d.content(), null))
                     .orElse(Layer.NONE);
         }

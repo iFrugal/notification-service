@@ -59,6 +59,35 @@ A request then only carries data:
 An incomplete entry (no `name`, no `language`, a blank variable, a button without `index`) fails the startup, naming the property.
 To keep the bindings somewhere else, such as a database, declare a `WhatsAppTemplateRegistry` bean; it replaces the YAML one.
 
+## Listing bindings
+
+Since 1.6.0 the registry can enumerate its bindings, read-only (DD-44):
+
+| Method | Returns |
+|--------|---------|
+| `tenants()` | Tenants with bindings of their own, without `default` |
+| `listOwn(tenantId)` | The bindings of exactly that layer (`null` or `default` for the default layer) |
+| `list(tenantId)` | The effective bindings for the tenant: for each id, what `find` returns |
+
+The defaults list nothing, so a custom registry that only implements `find` keeps working; implement `tenants` and `listOwn` to have its bindings listed.
+With a template store the listing merges the published, sendable store bindings over the YAML ones, with the same rules as `find`.
+
+With a template store, `WhatsAppTemplateCatalog` shows the YAML bindings in the template admin API (`TemplateAdminService` and `/admin/templates`) as read-only templates of channel `whatsapp`; `get` returns each as JSON in the shape the store reads:
+
+```json
+{
+  "name" : "order_shipped",
+  "language" : "en",
+  "header" : [ ],
+  "body" : [ "customerName", "orderNumber" ],
+  "buttons" : [ {
+    "index" : 0,
+    "subType" : "url",
+    "variable" : "trackingToken"
+  } ]
+}
+```
+
 ## Resolution order
 
 1. A `WhatsAppRecipient` with `whatsappTemplateName` set is sent as it says: its `languageCode` (required) and its `headerParameters`, `bodyParameters` and `buttonParameters`.
@@ -99,6 +128,7 @@ With it off the send returns a `FAILED` response with that `errorCode`.
 |------|----------|
 | a `WhatsAppTemplateRegistry` | the YAML registry |
 | a bean named `whatsAppContentRenderer` | the `WHATSAPP` renderer |
+| a `WhatsAppTemplateCatalog` | the bindings shown in the template admin API |
 
 A second `ChannelContentRenderer` for `WHATSAPP` under another name fails the startup, naming both classes.
 

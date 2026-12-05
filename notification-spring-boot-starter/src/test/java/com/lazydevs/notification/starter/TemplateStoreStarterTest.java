@@ -15,6 +15,7 @@ import com.lazydevs.notification.core.template.NotificationTemplateEngine;
 import com.lazydevs.notification.core.template.ResourceLoaderTemplateSource;
 import com.lazydevs.notification.core.template.TemplateChangeDispatcher;
 import com.lazydevs.notification.core.template.admin.TemplateAdminService;
+import com.lazydevs.notification.core.template.admin.TemplateCatalog;
 import com.lazydevs.notification.core.template.store.InMemoryTemplateStore;
 import com.lazydevs.notification.rest.template.ActorResolver;
 import com.lazydevs.notification.rest.template.TemplateAdminController;
@@ -97,6 +98,10 @@ class TemplateStoreStarterTest {
                     assertThat(render(engine).subject()).isEqualTo("Delivery event test");
 
                     TemplateAdminService admin = context.getBean(TemplateAdminService.class);
+                    // DD-44: without a WhatsApp module there is no catalog and nothing extra is listed
+                    assertThat(context).doesNotHaveBean(TemplateCatalog.class);
+                    assertThat(admin.list("whatsapp")).isEmpty();
+                    assertThat(admin.tenantOverrides("whatsapp", null)).isEmpty();
                     TemplateKey key = TemplateKey.of(null, "email", "DELIVERY_EVENT_TEST");
                     TemplateVersion draft = admin.saveDraft(key, "[SUBJECT]Edited[/SUBJECT]Body", Map.of(), 0,
                             "ann", null);
