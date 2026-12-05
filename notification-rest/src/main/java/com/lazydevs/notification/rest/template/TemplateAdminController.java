@@ -77,9 +77,9 @@ public class TemplateAdminController {
 
     @GetMapping
     @Operation(summary = "List templates",
-            description = "Every template known as a built-in file or a store entry, seen from the default layer: "
-                    + "whether a default built-in file exists, the default override and draft, and how many "
-                    + "tenants have their own override.")
+            description = "Every template known as a built-in file, a read-only catalog entry (such as a WhatsApp "
+                    + "binding from configuration) or a store entry, seen from the default layer: whether a default "
+                    + "built-in exists, the default override and draft, and how many tenants have their own override.")
     @ApiResponse(responseCode = "200", description = "The templates, sorted by channel and id")
     public TemplateList list(
             @Parameter(description = "Only this channel")
@@ -89,7 +89,8 @@ public class TemplateAdminController {
 
     @GetMapping("/tenant-overrides")
     @Operation(summary = "List tenant overrides",
-            description = "Tenant-layer drafts and published overrides across tenants, without content.")
+            description = "Tenant-layer drafts and published overrides across tenants, without content, plus "
+                    + "tenants' own read-only catalog entries (such as WhatsApp bindings), which have neither.")
     @ApiResponse(responseCode = "200", description = "The overrides, by tenant")
     public TenantOverrides tenantOverrides(
             @Parameter(description = "Only this channel")

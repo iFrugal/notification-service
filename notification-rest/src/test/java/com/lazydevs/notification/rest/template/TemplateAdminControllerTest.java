@@ -6,6 +6,7 @@ import com.lazydevs.notification.core.config.NotificationProperties;
 import com.lazydevs.notification.core.template.NotificationTemplateEngine;
 import com.lazydevs.notification.core.template.ResourceLoaderTemplateSource;
 import com.lazydevs.notification.core.template.admin.TemplateAdminService;
+import com.lazydevs.notification.core.template.admin.TemplateCatalog;
 import com.lazydevs.notification.core.template.admin.TemplateSampleProvider;
 import com.lazydevs.notification.core.template.store.InMemoryTemplateStore;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
@@ -50,6 +52,27 @@ class TemplateAdminControllerTest {
     private final ObjectMapper json = new ObjectMapper();
     private final List<TemplateKey> changed = new ArrayList<>();
     private MockMvc mvc;
+    private MockMvc mvcWithCatalog;
+
+    private static final String BINDING = "{\n  \"name\" : \"order_shipped\",\n  \"language\" : \"en\"\n}";
+
+    /** DD-44: a WhatsApp catalog with a default and an acme binding. */
+    private static final TemplateCatalog WHATSAPP = new TemplateCatalog() {
+        @Override
+        public String channel() {
+            return "whatsapp";
+        }
+
+        @Override
+        public Set<String> tenants() {
+            return Set.of("acme");
+        }
+
+        @Override
+        public Map<String, String> templates(String tenantId) {
+            return tenantId == null || tenantId.equals("acme") ? Map.of("ORDER", BINDING) : Map.of();
+        }
+    };
 
     @BeforeEach
     void setUp() throws IOException {
@@ -66,6 +89,12 @@ class TemplateAdminControllerTest {
                 TemplateAdminService.Options.defaults(), TemplateSampleProvider.NONE, changed::add);
         ActorResolver headerActor = request -> Optional.ofNullable(request.getHeader("X-Actor"));
         mvc = MockMvcBuilders.standaloneSetup(new TemplateAdminController(service, headerActor)).build();
+        TemplateAdminService withCatalog = new TemplateAdminService(engine, source, store,
+                new TemplateAdminService.Options(TemplateAdminService.DEFAULT_EDITABLE_CHANNELS, 1024,
+                        TemplateAdminService.DEFAULT_EVENT_LIMIT, List.of(), List.of(WHATSAPP)),
+                TemplateSampleProvider.NONE, changed::add);
+        mvcWithCatalog = MockMvcBuilders.standaloneSetup(new TemplateAdminController(withCatalog, headerActor))
+                .build();
     }
 
     private ResultActions call(MockHttpServletRequestBuilder request, Object body) throws Exception {
@@ -101,6 +130,48 @@ class TemplateAdminControllerTest {
         call(get(BASE + "/email/NOPE"), null)
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("NOT_FOUND"));
+    }
+
+    @Test
+    void whatsAppCatalogBindingsAreReadOnlyItems() throws Exception {
+        mvcWithCatalog.perform(get(BASE).param("channel", "whatsapp"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.templates.length()").value(1))
+                .andExpect(jsonPath("$.templates[0].channel").value("whatsapp"))
+                .andExpect(jsonPath("$.templates[0].templateId").value("ORDER"))
+                .andExpect(jsonPath("$.templates[0].builtIn").value(true))
+                .andExpect(jsonPath("$.templates[0].builtInTenants[0]").value("acme"))
+                .andExpect(jsonPath("$.templates[0].editable").value(false));
+
+        mvcWithCatalog.perform(get(BASE + "/tenant-overrides").param("channel", "whatsapp"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.overrides.length()").value(1))
+                .andExpect(jsonPath("$.overrides[0].key.tenantId").value("acme"))
+                .andExpect(jsonPath("$.overrides[0].published").value(nullValue()));
+
+        mvcWithCatalog.perform(get(BASE + "/whatsapp/ORDER").param("tenantId", "acme"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.contentType").value("json"))
+                .andExpect(jsonPath("$.editable").value(false))
+                .andExpect(jsonPath("$.effectiveSource").value("TENANT_BUILT_IN"))
+                .andExpect(jsonPath("$.builtInContent").value(BINDING));
+
+        mvcWithCatalog.perform(post(BASE + "/whatsapp/ORDER/preview").header("X-Actor", "ann")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("content", BINDING))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.text").value(BINDING));
+
+        mvcWithCatalog.perform(put(BASE + "/whatsapp/ORDER/draft").header("X-Actor", "ann")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("content", BINDING, "expectedRevision", 0))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("READ_ONLY_CHANNEL"));
+
+        mvc.perform(get(BASE).param("channel", "whatsapp"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.templates.length()").value(0));
     }
 
     @Test
