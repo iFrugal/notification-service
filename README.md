@@ -1767,6 +1767,7 @@ Drafts are never sent.
 - **Authentication** is the host's: the library takes the actor's name from `ActorResolver` (default: the servlet principal) and refuses writes without one (HTTP 401). Secure `/admin/templates` like the other admin endpoints (DD-08).
 - **Replicas.** The publishing process evicts its cache at once; the others within one poll interval.
 - **WhatsApp.** With a store, the `WhatsAppTemplateRegistry` reads JSON bindings published under channel `whatsapp` before the YAML ones, and only returns one while its approval status is `APPROVED` or not tracked.
+- **WhatsApp in the admin API.** Since 1.6.0, with `whatsapp-core` on the classpath the YAML bindings are listed as read-only built-ins of channel `whatsapp` (`builtIn`, `builtInTenants`, tenant entries in `tenant-overrides`), and `get` returns each as JSON (`name`, `language`, `header`, `body`, `buttons`); nothing to configure (DD-44). `WhatsAppTemplateRegistry.list(tenantId)`, `listOwn(tenantId)` and `tenants()` enumerate the bindings for your own code.
 - **Off by default.** Without `notification.template.store.type`, nothing of this is registered and the engine renders exactly as before.
 
 | Method | Path under `/api/v1/admin/templates` | Operation |

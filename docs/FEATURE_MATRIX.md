@@ -149,7 +149,7 @@ Messages are templates approved at the provider; `whatsapp-core` maps the reques
 | Provider | Artifact | When to use | Required properties |
 |----------|----------|-------------|---------------------|
 | Meta | `whatsapp-provider-meta` (brings `whatsapp-core`) | Direct Meta WhatsApp Cloud API (Graph API) | `phone-number-id` and `access-token`, unless a `MetaCredentialsProvider` bean supplies them per tenant; optional `api-version` (default `v25.0`, pinned), `base-url`, `timeout`, `pair-rate-limit-retry-after`. See the [module README](../notification-channels/notification-channel-whatsapp/whatsapp-provider-meta/README.md) |
-| Template registry | `whatsapp-core` | Comes with every WhatsApp provider | `notification.whatsapp.templates.<tenant>.<templateId>`: `name`, `language`, `header`, `body`, `buttons`. See the [module README](../notification-channels/notification-channel-whatsapp/whatsapp-core/README.md) |
+| Template registry | `whatsapp-core` | Comes with every WhatsApp provider | `notification.whatsapp.templates.<tenant>.<templateId>`: `name`, `language`, `header`, `body`, `buttons`; read-only `list`, `listOwn` and `tenants` since 1.6.0, and listed in the template admin API with a store (DD-44). See the [module README](../notification-channels/notification-channel-whatsapp/whatsapp-core/README.md) |
 | Twilio | Planned (no artifact) | Twilio's WhatsApp Business API | Not defined yet |
 
 ```xml
@@ -479,6 +479,7 @@ Publishing validates the draft with its stored sample model; restore does not, s
 The publishing replica evicts at once, the others within one poll interval.
 Declare a `TemplateSource` bean to read built-in templates from somewhere other than `base-path`, an `ActorResolver` bean to name the actor from your own authentication, a `TemplateSampleProvider` bean to seed sample models, and a `TemplateChangeListener` bean to hear about changes.
 With a store, the WhatsApp registry reads approved JSON bindings from it before the YAML ones.
+Since 1.6.0 the admin service also lists the YAML WhatsApp bindings as read-only built-ins of channel `whatsapp`, with the binding as JSON content (DD-44); this comes with `whatsapp-core` through a `WhatsAppTemplateCatalog` bean, and nothing changes without it.
 
 ### 3b. Rate limiting (DD-12 + DD-23)
 
