@@ -5,6 +5,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * The default {@link WhatsAppTemplateRegistry}: the bindings under
@@ -47,6 +50,24 @@ public class PropertiesWhatsAppTemplateRegistry implements WhatsAppTemplateRegis
             return Optional.of(own);
         }
         return Optional.ofNullable(bindings.getOrDefault(DEFAULT_TENANT, Map.of()).get(templateId));
+    }
+
+    /** Tenants with their own entries under {@code notification.whatsapp.templates}, sorted. */
+    @Override
+    public Set<String> tenants() {
+        Set<String> tenants = new TreeSet<>();
+        bindings.forEach((tenant, own) -> {
+            if (!WhatsAppTemplateRegistry.isDefaultTenant(tenant) && !own.isEmpty()) {
+                tenants.add(tenant);
+            }
+        });
+        return Collections.unmodifiableSet(tenants);
+    }
+
+    @Override
+    public Map<String, WhatsAppTemplateBinding> listOwn(String tenantId) {
+        String tenant = WhatsAppTemplateRegistry.isDefaultTenant(tenantId) ? DEFAULT_TENANT : tenantId;
+        return Collections.unmodifiableMap(new TreeMap<>(bindings.getOrDefault(tenant, Map.of())));
     }
 
     /** @return every binding, by tenant id and then logical template id */

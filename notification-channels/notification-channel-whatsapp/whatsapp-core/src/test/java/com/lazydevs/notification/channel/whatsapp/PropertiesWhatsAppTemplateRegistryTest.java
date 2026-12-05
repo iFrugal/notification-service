@@ -55,6 +55,54 @@ class PropertiesWhatsAppTemplateRegistryTest {
     }
 
     @Test
+    void listing_tenantOwnOverDefault_matchingFind() {
+        WhatsAppProperties properties = properties("default", "order-shipped",
+                template("order_shipped", "en", List.of("customerName")));
+        properties.getTemplates().get("default").put("welcome", template("welcome", "en", List.of()));
+        properties.getTemplates().put("acme", new LinkedHashMap<>(Map.of("order-shipped",
+                template("acme_order_shipped", "en_US", List.of("customerName", "orderNumber")))));
+        properties.getTemplates().put("empty", new LinkedHashMap<>());
+        PropertiesWhatsAppTemplateRegistry registry = new PropertiesWhatsAppTemplateRegistry(properties);
+
+        assertThat(registry.tenants()).as("default and tenants without entries are not listed")
+                .containsExactly("acme");
+        assertThat(registry.listOwn("acme")).containsOnlyKeys("order-shipped");
+        assertThat(registry.listOwn(null)).containsOnlyKeys("order-shipped", "welcome");
+        assertThat(registry.listOwn("default")).isEqualTo(registry.listOwn(null));
+        assertThat(registry.listOwn("globex")).isEmpty();
+
+        Map<String, WhatsAppTemplateBinding> acme = registry.list("acme");
+        assertThat(acme.keySet()).containsExactly("order-shipped", "welcome");
+        assertThat(acme.get("order-shipped").name()).isEqualTo("acme_order_shipped");
+        assertThat(acme.get("welcome").name()).as("default fallback").isEqualTo("welcome");
+        assertThat(registry.list("globex").get("order-shipped").name()).isEqualTo("order_shipped");
+        assertThat(registry.list(null)).isEqualTo(registry.listOwn(null));
+        for (String tenant : java.util.Arrays.asList("acme", "globex", null)) {
+            registry.list(tenant).forEach((id, binding) ->
+                    assertThat(registry.find(tenant, id)).contains(binding));
+        }
+    }
+
+    @Test
+    void listing_withoutTemplates_isEmpty() {
+        PropertiesWhatsAppTemplateRegistry registry = new PropertiesWhatsAppTemplateRegistry(new WhatsAppProperties());
+
+        assertThat(registry.tenants()).isEmpty();
+        assertThat(registry.list("acme")).isEmpty();
+        assertThat(registry.listOwn(null)).isEmpty();
+    }
+
+    @Test
+    void listing_defaultsOfAFindOnlyRegistry_areEmpty() {
+        WhatsAppTemplateBinding binding = new WhatsAppTemplateBinding("x", "en", null, null, null);
+        WhatsAppTemplateRegistry findOnly = (tenant, id) -> java.util.Optional.of(binding);
+
+        assertThat(findOnly.tenants()).isEmpty();
+        assertThat(findOnly.listOwn("acme")).isEmpty();
+        assertThat(findOnly.list("acme")).isEmpty();
+    }
+
+    @Test
     void buildsButtons_normalisingTheSubType() {
         WhatsAppProperties.Template template = template("order_shipped", "en", List.of());
         template.getButtons().add(button(0, "Quick-Reply", "trackingToken"));
