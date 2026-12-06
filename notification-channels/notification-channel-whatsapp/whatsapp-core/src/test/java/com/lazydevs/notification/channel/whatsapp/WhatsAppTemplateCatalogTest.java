@@ -139,6 +139,9 @@ class WhatsAppTemplateCatalogTest {
                     assertThat(globex.inheritedContent()).contains("\"body\" : [ \"customerName\" ]");
                     assertThat(admin.preview(globex.key(), globex.inheritedContent(), null).text())
                             .isEqualTo(globex.inheritedContent());
+                    assertThat(admin.preview(globex.key(), globex.inheritedContent(), null).payload())
+                            .as("no definition source: the 1.6.0 preview, without payload").isNull();
+                    assertThat(globex.sampleModel()).as("no definition source: no seeded sample model").isEmpty();
 
                     TemplateStoreException refused = catchThrowableOfType(TemplateStoreException.class,
                             () -> admin.saveDraft(globex.key(), "{}", null, 0, "ann", null));
