@@ -88,6 +88,21 @@ With a template store, `WhatsAppTemplateCatalog` shows the YAML bindings in the 
 }
 ```
 
+### The approved template in the preview
+
+Since 1.7.0 a `WhatsAppTemplateDefinitionSource` reads the template the provider approved (DD-45); `whatsapp-provider-meta` implements it when a tenant's Meta provider sets `waba-id`.
+With one, a WhatsApp preview in the template admin returns a `WhatsAppTemplatePreview` as `payload`, next to the binding JSON:
+
+- `lookup` (`FOUND`, `NOT_FOUND`, `UNAVAILABLE`, `NOT_CONNECTED`) and a `message` when there is no definition;
+- `definition`: `status`, `category`, `qualityRating`, `reason`, `fetchedAt`;
+- `header`, `body`, `footer`: `raw` with `{{n}}`, `rendered` with the sample values, and `segments` of type `text` or `variable` (`index`, `placeholder`, `key`, `value`), binding variable `i` filling `{{i+1}}`;
+- `buttons`: `type`, `text`, `url`, `resolvedUrl` (the dynamic suffix filled from the binding button's variable), `phoneNumber`;
+- `variables`: per header, body and URL button, `bound` against `expected` with the `missing` placeholders and `unused` variables.
+
+The sample model of a binding without one lists its variable keys with empty values.
+Without a source the preview is the binding JSON only, as in 1.6.0.
+`WhatsAppTemplatePreview.of(binding, lookup, model)` builds the same payload for your own code.
+
 ## Resolution order
 
 1. A `WhatsAppRecipient` with `whatsappTemplateName` set is sent as it says: its `languageCode` (required) and its `headerParameters`, `bodyParameters` and `buttonParameters`.

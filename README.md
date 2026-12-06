@@ -1768,6 +1768,7 @@ Drafts are never sent.
 - **Replicas.** The publishing process evicts its cache at once; the others within one poll interval.
 - **WhatsApp.** With a store, the `WhatsAppTemplateRegistry` reads JSON bindings published under channel `whatsapp` before the YAML ones, and only returns one while its approval status is `APPROVED` or not tracked.
 - **WhatsApp in the admin API.** Since 1.6.0, with `whatsapp-core` on the classpath the YAML bindings are listed as read-only built-ins of channel `whatsapp` (`builtIn`, `builtInTenants`, tenant entries in `tenant-overrides`), and `get` returns each as JSON (`name`, `language`, `header`, `body`, `buttons`); nothing to configure (DD-44). `WhatsAppTemplateRegistry.list(tenantId)`, `listOwn(tenantId)` and `tenants()` enumerate the bindings for your own code.
+- **The approved WhatsApp wording in the preview.** Since 1.7.0, with `whatsapp-provider-meta` and a `waba-id` next to `phone-number-id`, a WhatsApp preview also returns the template Meta approved as `payload`: status, category, quality rating and reason, the header, body and footer raw and filled with the sample values (as text and variable segments), the buttons with their resolved URLs, and a check of the binding's variables against the placeholders (DD-45). `POST /{channel}/{templateId}/refresh` reads Meta again; definitions are cached for 10 minutes. Without `waba-id` the preview is unchanged.
 - **Off by default.** Without `notification.template.store.type`, nothing of this is registered and the engine renders exactly as before.
 
 | Method | Path under `/api/v1/admin/templates` | Operation |
@@ -1775,7 +1776,8 @@ Drafts are never sent.
 | GET | `?channel=` | List templates seen from the default layer |
 | GET | `/tenant-overrides?channel=&templateId=` | Tenant overrides across tenants, without content |
 | GET | `/{channel}/{templateId}?tenantId=` | One layer: effective source, built-in and inherited content, published, draft, sample model |
-| POST | `/{channel}/{templateId}/preview`, `/validate` | Render unsaved content; `{ok, subject, html, text, problems}` |
+| POST | `/{channel}/{templateId}/preview`, `/validate` | Render unsaved content; `{ok, subject, html, text, payload, problems}` |
+| POST | `/{channel}/{templateId}/refresh` | Read provider data again (the approved WhatsApp template, DD-45) and preview the layer's content |
 | PUT, DELETE | `/{channel}/{templateId}/draft` | Save (`expectedRevision`, 409 on conflict, 413 over the limit) or discard the draft |
 | POST | `/{channel}/{templateId}/publish` | Publish the draft (`draftRevision`, `note`) |
 | POST | `/{channel}/{templateId}/versions/{version}/restore` | Publish a copy of an earlier version |

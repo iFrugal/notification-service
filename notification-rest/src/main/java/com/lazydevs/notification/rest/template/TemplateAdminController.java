@@ -118,7 +118,15 @@ public class TemplateAdminController {
     @PostMapping("/{channel}/{templateId}/preview")
     @Operation(summary = "Preview unsaved content",
             description = "Render the content with the model as the layer's tenant would. An email returns its "
-                    + "subject, HTML and text parts. Rendering problems come back with ok=false, not as an error.")
+                    + "subject, HTML and text parts. Rendering problems come back with ok=false, not as an error. "
+                    + "A WhatsApp binding returns its JSON as text; when the host reads template definitions from "
+                    + "the provider (DD-45), payload also holds the approved template: lookup (FOUND, NOT_FOUND, "
+                    + "UNAVAILABLE or NOT_CONNECTED) with a message, definition (status, category, qualityRating, "
+                    + "reason, fetchedAt), header, body and footer (raw with {{n}}, rendered with the model's "
+                    + "values, and segments of type text or variable with index, placeholder, key and value), "
+                    + "buttons (type, text, url, resolvedUrl, phoneNumber) and variables (binding count against "
+                    + "the template's placeholders for the header, the body and each URL button, with the "
+                    + "missing placeholders and unused variables).")
     @ApiResponse(responseCode = "200", description = "The rendered parts, or the problems")
     public TemplateCheckResult preview(
             @Parameter(description = CHANNEL_DESCRIPTION) @PathVariable("channel") String channel,
@@ -127,6 +135,25 @@ public class TemplateAdminController {
             @RequestParam(name = "tenantId", required = false) String tenantId,
             @RequestBody CheckRequest body) {
         return service.preview(key(tenantId, channel, templateId), body.content(), body.model());
+    }
+
+    @PostMapping("/{channel}/{templateId}/refresh")
+    @Operation(summary = "Refresh provider data and preview",
+            description = "Drop what is cached from the provider about the layer's template, such as the "
+                    + "approved WhatsApp template behind a binding (DD-45), fetch it again, and return the preview "
+                    + "of the content the layer sends today (its draft when it has nothing else) with the layer's "
+                    + "sample model. Writes nothing, so it works on read-only channels.")
+    @ApiResponse(responseCode = "200", description = "The fresh preview")
+    @ApiResponse(responseCode = "400", description = "The channel has no provider data to refresh",
+            content = @Content(mediaType = ERROR_MEDIA, schema = @Schema(implementation = ErrorBody.class)))
+    @ApiResponse(responseCode = "404", description = "The template exists in no layer",
+            content = @Content(mediaType = ERROR_MEDIA, schema = @Schema(implementation = ErrorBody.class)))
+    public TemplateCheckResult refresh(
+            @Parameter(description = CHANNEL_DESCRIPTION) @PathVariable("channel") String channel,
+            @Parameter(description = TEMPLATE_DESCRIPTION) @PathVariable("templateId") String templateId,
+            @Parameter(description = TENANT_DESCRIPTION)
+            @RequestParam(name = "tenantId", required = false) String tenantId) {
+        return service.refresh(key(tenantId, channel, templateId));
     }
 
     @PostMapping("/{channel}/{templateId}/validate")

@@ -9,14 +9,15 @@ import java.util.Objects;
 import java.util.TreeMap;
 
 /**
- * One HTTP request made by {@link MetaWhatsAppProvider} through a {@link MetaHttpTransport}.
+ * One HTTP request made by {@link MetaWhatsAppProvider} or {@link MetaTemplateDefinitionSource}
+ * through a {@link MetaHttpTransport}.
  *
  * <p>The {@code Authorization} header carries the access token and the body
  * carries the recipient's number and the template values: never log either.
  * {@link #toString()} shows only the method, the URI, the header names and the
  * body length.
  *
- * @param method  {@code POST} for every call the provider makes
+ * @param method  {@code POST} for sends, {@code GET} for template definitions (since 1.7.0)
  * @param uri     the absolute URI
  * @param headers request headers; names are case-insensitive
  * @param body    the request body, never {@code null}

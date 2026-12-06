@@ -148,8 +148,8 @@ Messages are templates approved at the provider; `whatsapp-core` maps the reques
 
 | Provider | Artifact | When to use | Required properties |
 |----------|----------|-------------|---------------------|
-| Meta | `whatsapp-provider-meta` (brings `whatsapp-core`) | Direct Meta WhatsApp Cloud API (Graph API) | `phone-number-id` and `access-token`, unless a `MetaCredentialsProvider` bean supplies them per tenant; optional `api-version` (default `v25.0`, pinned), `base-url`, `timeout`, `pair-rate-limit-retry-after`. See the [module README](../notification-channels/notification-channel-whatsapp/whatsapp-provider-meta/README.md) |
-| Template registry | `whatsapp-core` | Comes with every WhatsApp provider | `notification.whatsapp.templates.<tenant>.<templateId>`: `name`, `language`, `header`, `body`, `buttons`; read-only `list`, `listOwn` and `tenants` since 1.6.0, and listed in the template admin API with a store (DD-44). See the [module README](../notification-channels/notification-channel-whatsapp/whatsapp-core/README.md) |
+| Meta | `whatsapp-provider-meta` (brings `whatsapp-core`) | Direct Meta WhatsApp Cloud API (Graph API) | `phone-number-id` and `access-token`, unless a `MetaCredentialsProvider` bean supplies them per tenant; optional `api-version` (default `v25.0`, pinned), `base-url`, `timeout`, `pair-rate-limit-retry-after`, and `waba-id`, which turns on the approved-template preview in the template admin (1.7.0, DD-45). See the [module README](../notification-channels/notification-channel-whatsapp/whatsapp-provider-meta/README.md) |
+| Template registry | `whatsapp-core` | Comes with every WhatsApp provider | `notification.whatsapp.templates.<tenant>.<templateId>`: `name`, `language`, `header`, `body`, `buttons`; read-only `list`, `listOwn` and `tenants` since 1.6.0, and listed in the template admin API with a store (DD-44); since 1.7.0 previewed against the template Meta approved when the Meta provider sets `waba-id` (DD-45). See the [module README](../notification-channels/notification-channel-whatsapp/whatsapp-core/README.md) |
 | Twilio | Planned (no artifact) | Twilio's WhatsApp Business API | Not defined yet |
 
 ```xml
@@ -296,6 +296,7 @@ All have an in-memory default; the stateful ones can move to Redis or PostgreSQL
 | **Recipient guard** | DD-34 | 🔵 Off | `notification.recipient-guard.enabled: true` + `channels.<channel>.allowed` | n/a | n/a | n/a |
 | **Template store** (runtime overrides, drafts, versions, restore) | DD-38 | 🔵 Off | `notification.template.store.type: memory` or `jdbc` (needs `legacy-helpers: false`) | `InMemoryTemplateStore` (one process) | None: memory or JDBC only | `JdbcTemplateStore` + `JdbcTemplateChangeFeed` (tables `<prefix>template_version`, `<prefix>template_event`) |
 | **Template admin REST API** | DD-38 | 🔵 Off | `notification.rest.admin.templates.enabled: true` (needs REST and a template store) | n/a | n/a | n/a |
+| **WhatsApp approved-template preview** (Meta definitions, refresh) | DD-45 | 🔵 Off | `waba-id` in a tenant's Meta provider properties (or `notification.whatsapp.meta.template-definitions.enabled: true`), with `whatsapp-provider-meta` and a template store; `cache-ttl` default 10m | Caffeine cache in the process | n/a | n/a |
 | **Status view precedence** (a failure never replaces a delivery; `providerSentAt`, `readAt`) | DD-39 | 🟢 On (with the status view) | always, when audit and delivery events are kept | n/a | n/a | n/a |
 | **Reported delivery event store failures** (`DeliveryEventStore.addOrThrow`) | DD-39 | 🟢 Available | call `addOrThrow`; the dispatcher does with `fail-on-listener-error` | `InMemoryDeliveryEventStore` | `RedisDeliveryEventStore` | `JdbcDeliveryEventStore` |
 | **Webhook tenant resolution** (callbacks handled in the sender's tenant) | DD-39 | 🔵 Off | `notification.webhooks.tenant-resolution.enabled: true` | `InMemoryProviderMessageTenantStore` (one process) | None: supply a `ProviderMessageTenantStore` | `JdbcProviderMessageTenantStore` (table `<prefix>provider_message`) |
@@ -480,6 +481,7 @@ The publishing replica evicts at once, the others within one poll interval.
 Declare a `TemplateSource` bean to read built-in templates from somewhere other than `base-path`, an `ActorResolver` bean to name the actor from your own authentication, a `TemplateSampleProvider` bean to seed sample models, and a `TemplateChangeListener` bean to hear about changes.
 With a store, the WhatsApp registry reads approved JSON bindings from it before the YAML ones.
 Since 1.6.0 the admin service also lists the YAML WhatsApp bindings as read-only built-ins of channel `whatsapp`, with the binding as JSON content (DD-44); this comes with `whatsapp-core` through a `WhatsAppTemplateCatalog` bean, and nothing changes without it.
+Since 1.7.0 a WhatsApp preview also returns, as `payload`, the template Meta approved, filled with the sample values, with its status and a check of the binding's variables, when `whatsapp-provider-meta` is present and a tenant's Meta provider sets `waba-id` (DD-45); `POST .../refresh` reads Meta again.
 
 ### 3b. Rate limiting (DD-12 + DD-23)
 

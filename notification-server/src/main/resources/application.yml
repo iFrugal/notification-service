@@ -108,6 +108,9 @@ notification:
                 phone-number-id: ${WHATSAPP_META_PHONE_NUMBER_ID:}
                 access-token: ${WHATSAPP_META_ACCESS_TOKEN:}
                 api-version: ${WHATSAPP_META_API_VERSION:v25.0}
+                # WhatsApp Business Account id: with a template store, the template
+                # admin preview shows the wording Meta approved (DD-45).
+                waba-id: ${WHATSAPP_META_WABA_ID:}
 
         push:
           enabled: ${PUSH_ENABLED:false}

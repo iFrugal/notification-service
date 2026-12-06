@@ -28,7 +28,8 @@ import java.time.Duration;
  * With a template store (DD-38) the registry is a
  * {@link StoreBackedWhatsAppTemplateRegistry} over the YAML one.
  * A {@link WhatsAppTemplateCatalog} shows the registry's bindings in the template admin
- * service as read-only {@code whatsapp} templates (DD-44).
+ * service as read-only {@code whatsapp} templates (DD-44), previewed against the approved
+ * template when a {@link WhatsAppTemplateDefinitionSource} bean exists (DD-45).
  */
 @AutoConfiguration(after = {NotificationCoreAutoConfiguration.class, NotificationCoreDefaultsAutoConfiguration.class},
         afterName = "com.lazydevs.notification.store.jdbc.JdbcTemplateStoreAutoConfiguration")
@@ -62,12 +63,14 @@ public class WhatsAppChannelAutoConfiguration {
 
     /**
      * The registry's bindings for the template admin service, which only exists with a
-     * template store; replace it by declaring a bean of this type.
+     * template store; replace it by declaring a bean of this type. Previews show the approved
+     * template when there is exactly one {@link WhatsAppTemplateDefinitionSource} bean (DD-45).
      */
     @Bean
     @ConditionalOnMissingBean(WhatsAppTemplateCatalog.class)
-    public WhatsAppTemplateCatalog whatsAppTemplateCatalog(WhatsAppTemplateRegistry registry) {
-        return WhatsAppTemplateCatalog.of(registry);
+    public WhatsAppTemplateCatalog whatsAppTemplateCatalog(WhatsAppTemplateRegistry registry,
+                                                           ObjectProvider<WhatsAppTemplateDefinitionSource> definitions) {
+        return WhatsAppTemplateCatalog.of(registry, definitions.getIfUnique());
     }
 
     @Bean(RENDERER_BEAN_NAME)

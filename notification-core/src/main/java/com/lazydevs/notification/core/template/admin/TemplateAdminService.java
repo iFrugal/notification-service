@@ -24,6 +24,8 @@ import com.lazydevs.notification.api.template.TemplateVersion;
 import com.lazydevs.notification.core.template.ChannelContentRenderer;
 import com.lazydevs.notification.core.template.NotificationTemplateEngine;
 import freemarker.template.TemplateException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -38,6 +40,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -60,11 +63,15 @@ import java.util.stream.Collectors;
  * {@link #list} as {@code builtIn} and {@code builtInTenants}, in {@link #tenantOverrides} as
  * a tenant entry without a published version or a draft, and in {@link #get} as the layer's
  * built-in content. A catalog entry takes the place of a built-in file with the same key, as
- * a binding takes the place of the FreeMarker fallback on the send path.
+ * a binding takes the place of the FreeMarker fallback on the send path. A catalog may add a
+ * structured payload to {@link #preview}, such as a WhatsApp binding with the wording its
+ * provider approved (DD-45), which {@link #refresh} fetches again.
  *
  * @since 1.3.0
  */
 public class TemplateAdminService {
+
+    private static final Logger log = LoggerFactory.getLogger(TemplateAdminService.class);
 
     /** Channels editable by default: the FreeMarker ones. WhatsApp bindings are read-only (DD-38). */
     public static final Set<String> DEFAULT_EDITABLE_CHANNELS = Set.of("email", "sms", "push");
@@ -304,10 +311,27 @@ public class TemplateAdminService {
                 .or(() -> published.map(TemplateVersion::sampleModel))
                 .map(this::parseModel)
                 .or(() -> samples.sample(key))
+                .or(() -> catalogSample(key, draft.map(TemplateVersion::content).orElse(effective.content())))
                 .orElseGet(LinkedHashMap::new);
         return new TemplateDetail(key, contentTypeOf(key.channel()), isEditable(key.channel()),
                 effective.source(), effective.version(), ownBuiltIn.map(TemplateDocument::content).orElse(null),
                 inherited.source(), inherited.content(), published.orElse(null), draft.orElse(null), sampleModel);
+    }
+
+    /** The catalog's sample model for {@code content}, empty when it has none (DD-45). */
+    private Optional<Map<String, Object>> catalogSample(TemplateKey key, String content) {
+        TemplateCatalog catalog = options.catalog(key.channel());
+        if (catalog == null || content == null) {
+            return Optional.empty();
+        }
+        try {
+            Map<String, Object> model = catalog.sampleModel(content);
+            return model == null || model.isEmpty() ? Optional.empty() : Optional.of(new LinkedHashMap<>(model));
+        } catch (RuntimeException e) {
+            log.warn("Template catalog {} failed to seed a sample model: {}", catalog.channel(),
+                    e.getClass().getName());
+            return Optional.empty();
+        }
     }
 
     /** What {@code key}'s layer falls back to without its own store override. */
@@ -367,7 +391,10 @@ public class TemplateAdminService {
                     "The content is " + size + " bytes; the limit is " + options.maxContentBytes())));
         }
         if (TemplateVersion.JSON.equals(contentTypeOf(key.channel()))) {
-            return checkJson(text);
+            TemplateCheckResult checked = checkJson(text);
+            // Only a preview asks the catalog: it may call a provider, which validate and publish must not wait for.
+            return strict || !checked.ok() ? checked
+                    : withPayload(checked, catalogPayload(key, catalog -> catalog.preview(key, text, modelOf(model))));
         }
         Map<String, Object> data = model == null ? Map.of() : model;
         try {
@@ -386,6 +413,61 @@ public class TemplateAdminService {
         } catch (TemplateRenderException e) {
             return TemplateCheckResult.failed(List.of(problemOf(key, e)));
         }
+    }
+
+    /**
+     * Fetch again what a catalog caches from outside about {@code key}'s content, such as the
+     * WhatsApp template definition its provider approved (DD-45), and preview the content the
+     * layer sends today (its draft when it has nothing else) with the layer's sample model. The
+     * draft's definition is fetched again too. Not a write: the store is not touched, so it is
+     * allowed on read-only channels.
+     *
+     * @throws TemplateStoreException {@code INVALID_REQUEST} when the channel has no catalog,
+     *                                {@code NOT_FOUND} when the template exists in no layer
+     * @since 1.7.0
+     */
+    public TemplateCheckResult refresh(TemplateKey key) {
+        TemplateCatalog catalog = options.catalog(key.channel());
+        if (catalog == null) {
+            throw new TemplateStoreException(Reason.INVALID_REQUEST, key,
+                    "Templates of channel " + key.channel() + " have nothing to refresh");
+        }
+        TemplateDetail detail = get(key);
+        String effective = detail.published() != null ? detail.published().content() : detail.inheritedContent();
+        String draft = detail.draft() == null ? null : detail.draft().content();
+        Map<String, Object> model = modelOf(detail.sampleModel());
+        if (draft != null && !draft.equals(effective)) {
+            catalogPayload(key, c -> c.refresh(key, draft, model));
+        }
+        String content = effective != null ? effective : draft;
+        TemplateCheckResult checked = checkJson(content == null ? "" : content);
+        return checked.ok() ? withPayload(checked, catalogPayload(key, c -> c.refresh(key, content, model)))
+                : checked;
+    }
+
+    /** The catalog's payload for {@code key}, {@code null} when there is no catalog, no payload or it failed. */
+    private Object catalogPayload(TemplateKey key,
+                                  Function<TemplateCatalog, Optional<Object>> call) {
+        TemplateCatalog catalog = options.catalog(key.channel());
+        if (catalog == null) {
+            return null;
+        }
+        try {
+            return call.apply(catalog).orElse(null);
+        } catch (RuntimeException e) {
+            // Only the class: the message may carry content or a provider credential.
+            log.warn("Template catalog {} failed to preview: {}", catalog.channel(), e.getClass().getName());
+            return null;
+        }
+    }
+
+    private static TemplateCheckResult withPayload(TemplateCheckResult checked, Object payload) {
+        return payload == null ? checked : new TemplateCheckResult(checked.ok(), checked.subject(), checked.html(),
+                checked.text(), payload, checked.problems());
+    }
+
+    private static Map<String, Object> modelOf(Map<String, Object> model) {
+        return model == null ? Map.of() : model;
     }
 
     private TemplateCheckResult checkJson(String text) {
