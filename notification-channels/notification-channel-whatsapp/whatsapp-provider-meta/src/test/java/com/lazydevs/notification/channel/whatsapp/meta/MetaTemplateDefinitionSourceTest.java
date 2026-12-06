@@ -288,10 +288,13 @@ class MetaTemplateDefinitionSourceTest {
     @Test
     void aTransportThatKeepsReadingIsAbandonedAtTheDeadline() {
         CountDownLatch interrupted = new CountDownLatch(1);
+        CountDownLatch never = new CountDownLatch(1);
         MetaHttpTransport stalled = request -> {
             try {
-                Thread.sleep(Duration.ofSeconds(30));
-            } catch (InterruptedException e) {
+                // Stands for a body that never finishes arriving.
+                boolean released = never.await(30, TimeUnit.SECONDS);
+                assertThat(released).isFalse();
+            } catch (InterruptedException _) {
                 interrupted.countDown();
                 Thread.currentThread().interrupt();
             }
@@ -353,7 +356,7 @@ class MetaTemplateDefinitionSourceTest {
     private static boolean awaitQuietly(CountDownLatch latch) {
         try {
             return latch.await(5, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
+        } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             return false;
         }
@@ -432,9 +435,10 @@ class MetaTemplateDefinitionSourceTest {
     @Test
     void constructorAndConnectionValidateTheirArguments() {
         MetaTemplateConnectionResolver none = tenant -> Optional.empty();
+        Duration minute = Duration.ofMinutes(1);
         assertThatThrownBy(() -> new MetaTemplateDefinitionSource(null, none, Duration.ZERO, 1))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new MetaTemplateDefinitionSource(null, none, Duration.ofMinutes(1), 0))
+        assertThatThrownBy(() -> new MetaTemplateDefinitionSource(null, none, minute, 0))
                 .isInstanceOf(IllegalArgumentException.class);
         URI base = stub.baseUri();
         Duration second = Duration.ofSeconds(1);

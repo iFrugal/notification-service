@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Maps a Graph API message template object onto a {@link WhatsAppTemplateDefinition} (DD-45).
@@ -33,6 +34,7 @@ final class MetaTemplateJson {
     }
 
     static WhatsAppTemplateDefinition definition(JsonNode node, Instant fetchedAt) {
+        Objects.requireNonNull(node, "node");
         Status status = Status.of(MetaJson.text(node, "status"));
         String quality = qualityRating(node.get("quality_score"));
         WhatsAppTemplateDefinition.Header header = null;
