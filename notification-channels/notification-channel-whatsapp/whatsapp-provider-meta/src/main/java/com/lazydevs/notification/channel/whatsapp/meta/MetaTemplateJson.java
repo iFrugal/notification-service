@@ -26,7 +26,10 @@ final class MetaTemplateJson {
 
     /** Whether {@code node} is the template {@code name} in {@code language} (language case-insensitive). */
     static boolean matches(JsonNode node, String name, String language) {
-        return name.equals(MetaJson.text(node, "name")) && language.equalsIgnoreCase(MetaJson.text(node, "language"));
+        String nodeName = MetaJson.text(node, "name");
+        String nodeLanguage = MetaJson.text(node, "language");
+        return nodeName != null && nodeLanguage != null && nodeName.equals(name)
+                && nodeLanguage.equalsIgnoreCase(language);
     }
 
     static WhatsAppTemplateDefinition definition(JsonNode node, Instant fetchedAt) {

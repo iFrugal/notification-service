@@ -16,7 +16,7 @@ It is opt-in: nothing changes for applications that do not set a WhatsApp Busine
   `get` returns the binding's variable keys with empty values as `sampleModel` when nothing else provides one, so an editor sees which values to fill in.
 - **Read SPI for template definitions.**
   `WhatsAppTemplateDefinitionSource` in `whatsapp-core`, the read side of the template approval client sketched in DD-38, returns a typed `WhatsAppTemplateLookup` (`FOUND`, `NOT_FOUND`, `UNAVAILABLE`, `NOT_CONNECTED`) and never throws.
-  `whatsapp-provider-meta` implements it as `MetaTemplateDefinitionSource` over `GET /{waba-id}/message_templates`: cursor pagination on the configured host only, a lookup bounded by the provider `timeout`, found and not-found results cached for 10 minutes in a bounded cache, failures not cached, and the access token never logged.
+  `whatsapp-provider-meta` implements it as `MetaTemplateDefinitionSource` over `GET /{waba-id}/message_templates`: cursor pagination on the configured host only, the requests of a lookup bounded together by the provider `timeout` (body included; connection resolution runs outside it), found and not-found results cached for 10 minutes in a bounded cache, failures not cached, and the access token never logged.
 
 ## Enabling
 
@@ -30,6 +30,7 @@ notification:
     default:
       channels:
         whatsapp:
+          enabled: true                  # the standalone server: WHATSAPP_ENABLED=true
           providers:
             meta:
               properties:
@@ -41,7 +42,7 @@ notification:
 - The token needs the `whatsapp_business_management` permission; without it the preview shows `UNAVAILABLE` with Meta's message.
 - With a `MetaCredentialsProvider` that returns the WABA id (`MetaCredentials.wabaId`), set `notification.whatsapp.meta.template-definitions.enabled: true` instead; its WABA id wins over the property.
 - `notification.whatsapp.meta.template-definitions.cache-ttl` (default `10m`) and `.cache-max-size` (default `1000`) tune the cache; `enabled: false` turns the feature off.
-- The standalone server reads the WABA id from `WHATSAPP_META_WABA_ID`.
+- The standalone server reads the WABA id from `WHATSAPP_META_WABA_ID`; WhatsApp must be on there too (`WHATSAPP_ENABLED=true`), otherwise the preview reports `NOT_CONNECTED`.
 - A host that builds `TemplateAdminService` itself passes `WhatsAppTemplateCatalog.of(registry, source)` in `Options`, with a `MetaTemplateDefinitionSource` or its own `WhatsAppTemplateDefinitionSource`.
 
 ## API additions and compatibility

@@ -10,7 +10,7 @@ import com.lazydevs.notification.channel.whatsapp.WhatsAppTemplatePreview.Variab
 import com.lazydevs.notification.channel.whatsapp.WhatsAppTemplatePreview.VariableChecks;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -101,10 +101,13 @@ final class WhatsAppPreviewBuilder {
 
     private static ButtonPreview button(int index, WhatsAppTemplateDefinition.Button button,
                                         WhatsAppTemplateBinding binding, Map<String, ?> values) {
-        String variable = bindingButtons(binding, index).stream().findFirst()
-                .map(WhatsAppTemplateBinding.Button::variable).orElse(null);
+        boolean url = button.type() == ButtonType.URL && button.url() != null;
+        // Only a url binding fills a URL button's suffix, as on the send path; other types send their own parameter.
+        String variable = bindingButtons(binding, index).stream()
+                .filter(b -> !url || URL_SUB_TYPE.equals(b.subType()))
+                .findFirst().map(WhatsAppTemplateBinding.Button::variable).orElse(null);
         String value = variable == null ? null : value(values, variable);
-        if (button.type() != ButtonType.URL || button.url() == null) {
+        if (!url) {
             return new ButtonPreview(index, button.type(), button.text(), null, null, button.phoneNumber(),
                     variable, value, List.of());
         }
@@ -118,28 +121,39 @@ final class WhatsAppPreviewBuilder {
 
     private static List<VariableCheck> buttonChecks(WhatsAppTemplateDefinition definition,
                                                     WhatsAppTemplateBinding binding) {
+        List<WhatsAppTemplateDefinition.Button> buttons = definition.buttons();
         Set<Integer> indexes = new TreeSet<>();
-        for (int i = 0; i < definition.buttons().size(); i++) {
-            if (definition.buttons().get(i).type() == ButtonType.URL) {
+        for (int i = 0; i < buttons.size(); i++) {
+            if (buttons.get(i).type() == ButtonType.URL) {
                 indexes.add(i);
             }
         }
-        for (WhatsAppTemplateBinding.Button button : binding.buttons()) {
-            boolean noButton = button.index() >= definition.buttons().size();
-            if (noButton || URL_SUB_TYPE.equals(button.subType())) {
-                indexes.add(button.index());
-            }
-        }
+        binding.buttons().stream()
+                .filter(b -> b.index() >= buttons.size() || URL_SUB_TYPE.equals(b.subType()))
+                .forEach(b -> indexes.add(b.index()));
         List<VariableCheck> checks = new ArrayList<>();
         for (int index : indexes) {
-            WhatsAppTemplateDefinition.Button button = index < definition.buttons().size()
-                    ? definition.buttons().get(index) : null;
-            String url = button != null && button.type() == ButtonType.URL ? button.url() : null;
-            List<String> variables = bindingButtons(binding, index).stream()
-                    .map(WhatsAppTemplateBinding.Button::variable).toList();
-            checks.add(check(BUTTON, index, url, variables));
+            WhatsAppTemplateDefinition.Button button = index < buttons.size() ? buttons.get(index) : null;
+            checks.add(button != null && button.type() == ButtonType.URL
+                    ? urlButtonCheck(index, button.url(), bindingButtons(binding, index))
+                    : check(BUTTON, index, null, variablesOf(bindingButtons(binding, index))));
         }
         return checks;
+    }
+
+    /** A URL button: its url bindings against the suffix; a binding of another type there is unused. */
+    private static VariableCheck urlButtonCheck(int index, String url, List<WhatsAppTemplateBinding.Button> bound) {
+        List<String> urlVariables = variablesOf(bound.stream().filter(b -> URL_SUB_TYPE.equals(b.subType())).toList());
+        List<String> otherVariables = variablesOf(bound.stream().filter(b -> !URL_SUB_TYPE.equals(b.subType()))
+                .toList());
+        VariableCheck check = check(BUTTON, index, url, urlVariables);
+        if (otherVariables.isEmpty()) {
+            return check;
+        }
+        List<String> unused = new ArrayList<>(check.unused());
+        unused.addAll(otherVariables);
+        return new VariableCheck(BUTTON, index, check.bound() + otherVariables.size(), check.expected(), false,
+                check.missing(), unused);
     }
 
     /**
@@ -148,29 +162,14 @@ final class WhatsAppPreviewBuilder {
      * unused.
      */
     private static VariableCheck check(String part, Integer buttonIndex, String raw, List<String> variables) {
-        Set<String> placeholders = new LinkedHashSet<>();
-        Set<Integer> positions = new TreeSet<>();
-        if (raw != null) {
-            Matcher matcher = PLACEHOLDER.matcher(raw);
-            while (matcher.find()) {
-                Integer position = position(matcher.group(1));
-                String normalised = position != null ? "{{" + position + "}}" : matcher.group();
-                if (placeholders.add(normalised) && position != null) {
-                    positions.add(position);
-                }
-            }
-        }
-        List<String> missing = new ArrayList<>();
-        for (String placeholder : placeholders) {
-            Matcher matcher = PLACEHOLDER.matcher(placeholder);
-            Integer position = matcher.matches() ? position(matcher.group(1)) : null;
-            if (position == null || position < 1 || position > variables.size()) {
-                missing.add(placeholder);
-            }
-        }
+        Map<String, Integer> placeholders = placeholders(raw);
+        List<String> missing = placeholders.entrySet().stream()
+                .filter(e -> e.getValue() == null || e.getValue() < 1 || e.getValue() > variables.size())
+                .map(Map.Entry::getKey)
+                .toList();
         List<String> unused = new ArrayList<>();
         for (int i = 0; i < variables.size(); i++) {
-            if (!positions.contains(i + 1)) {
+            if (!placeholders.containsValue(i + 1)) {
                 unused.add(variables.get(i));
             }
         }
@@ -178,18 +177,36 @@ final class WhatsAppPreviewBuilder {
                 missing.isEmpty() && unused.isEmpty(), missing, unused);
     }
 
+    /** Distinct placeholders of {@code raw} in order, {@code {{1}}} normalised, with their position ({@code null} if named). */
+    private static Map<String, Integer> placeholders(String raw) {
+        Map<String, Integer> placeholders = new LinkedHashMap<>();
+        if (raw == null) {
+            return placeholders;
+        }
+        Matcher matcher = PLACEHOLDER.matcher(raw);
+        while (matcher.find()) {
+            Integer position = position(matcher.group(1));
+            placeholders.putIfAbsent(position != null ? "{{" + position + "}}" : matcher.group(), position);
+        }
+        return placeholders;
+    }
+
+    private static List<String> variablesOf(List<WhatsAppTemplateBinding.Button> buttons) {
+        return buttons.stream().map(WhatsAppTemplateBinding.Button::variable).toList();
+    }
+
     private static List<WhatsAppTemplateBinding.Button> bindingButtons(WhatsAppTemplateBinding binding, int index) {
         return binding.buttons().stream().filter(b -> b.index() == index).toList();
     }
 
     private static Segment text(String text) {
-        return new Segment(Segment.TEXT, text, null, null, null, null);
+        return new Segment(Segment.TYPE_TEXT, text, null, null, null, null);
     }
 
     private static Segment variable(String placeholder, Integer index, String key, Map<String, ?> values) {
         String value = key == null ? null : value(values, key);
         String shown = value == null || value.isEmpty() ? placeholder : value;
-        return new Segment(Segment.VARIABLE, shown, index, placeholder, key, value);
+        return new Segment(Segment.TYPE_VARIABLE, shown, index, placeholder, key, value);
     }
 
     private static String value(Map<String, ?> values, String key) {
@@ -199,9 +216,13 @@ final class WhatsAppPreviewBuilder {
 
     /** The position of a positional placeholder name such as {@code 1}, or {@code null} for a named one. */
     private static Integer position(String name) {
-        if (name.isEmpty() || name.length() > 3 || !name.chars().allMatch(Character::isDigit)) {
+        if (name.isEmpty() || name.length() > 3 || !name.chars().allMatch(c -> c >= '0' && c <= '9')) {
             return null;
         }
-        return Integer.valueOf(name);
+        try {
+            return Integer.valueOf(name);
+        } catch (NumberFormatException _) {
+            return null;
+        }
     }
 }

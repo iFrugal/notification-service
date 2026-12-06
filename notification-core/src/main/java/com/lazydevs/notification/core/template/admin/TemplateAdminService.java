@@ -328,8 +328,8 @@ public class TemplateAdminService {
             Map<String, Object> model = catalog.sampleModel(content);
             return model == null || model.isEmpty() ? Optional.empty() : Optional.of(new LinkedHashMap<>(model));
         } catch (RuntimeException e) {
-            log.warn("Template catalog {} failed to seed a sample model for {}: {}", key.channel(), key.name(),
-                    e.toString());
+            log.warn("Template catalog {} failed to seed a sample model: {}", catalog.channel(),
+                    e.getClass().getName());
             return Optional.empty();
         }
     }
@@ -453,10 +453,10 @@ public class TemplateAdminService {
             return null;
         }
         try {
-            Optional<Object> payload = call.apply(catalog);
-            return payload == null ? null : payload.orElse(null);
+            return call.apply(catalog).orElse(null);
         } catch (RuntimeException e) {
-            log.warn("Template catalog {} failed to preview {}: {}", key.channel(), key.name(), e.toString());
+            // Only the class: the message may carry content or a provider credential.
+            log.warn("Template catalog {} failed to preview: {}", catalog.channel(), e.getClass().getName());
             return null;
         }
     }

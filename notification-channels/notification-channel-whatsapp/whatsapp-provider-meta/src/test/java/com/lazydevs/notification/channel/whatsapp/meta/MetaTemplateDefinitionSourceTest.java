@@ -25,7 +25,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -276,8 +279,84 @@ class MetaTemplateDefinitionSourceTest {
         long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
 
         assertThat(lookup.outcome()).isEqualTo(Outcome.UNAVAILABLE);
-        assertThat(lookup.message()).startsWith("Meta could not be reached: HttpTimeoutException");
+        assertThat(lookup.message()).satisfiesAnyOf(
+                message -> assertThat(message).startsWith("Meta could not be reached: HttpTimeoutException"),
+                message -> assertThat(message).isEqualTo("Meta did not answer within PT0.3S"));
         assertThat(elapsedMillis).isLessThan(5_000);
+    }
+
+    @Test
+    void aTransportThatKeepsReadingIsAbandonedAtTheDeadline() {
+        CountDownLatch interrupted = new CountDownLatch(1);
+        MetaHttpTransport stalled = request -> {
+            try {
+                Thread.sleep(Duration.ofSeconds(30));
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                Thread.currentThread().interrupt();
+            }
+            throw MetaTransportException.afterSend("stalled", null);
+        };
+        MetaTemplateConnection connection = connection(MetaStubServer.ACCESS_TOKEN, Duration.ofMillis(200));
+        MetaTemplateDefinitionSource source = new MetaTemplateDefinitionSource(stalled,
+                tenant -> Optional.of(connection), Duration.ofMinutes(10), 100);
+
+        long started = System.nanoTime();
+        WhatsAppTemplateLookup lookup = source.find(null, "order_shipped", "en");
+
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(5_000);
+        assertThat(lookup.outcome()).isEqualTo(Outcome.UNAVAILABLE);
+        assertThat(lookup.message()).isEqualTo("Meta did not answer within PT0.2S");
+        assertThat(awaitQuietly(interrupted)).as("the abandoned exchange is interrupted").isTrue();
+    }
+
+    @Test
+    void aLookupThatStartedBeforeARefreshNeverWritesItsOlderAnswerBack() throws Exception {
+        CountDownLatch firstRequestStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        AtomicLong calls = new AtomicLong();
+        String old = page(template("order_shipped", "en", "PENDING", ""), null);
+        String fresh = page(template("order_shipped", "en", "APPROVED", ""), null);
+        MetaHttpTransport transport = request -> {
+            if (calls.incrementAndGet() == 1) {
+                firstRequestStarted.countDown();
+                awaitQuietly(releaseFirst);
+                return new MetaHttpResponse(200, Map.of(), old.getBytes(StandardCharsets.UTF_8));
+            }
+            return new MetaHttpResponse(200, Map.of(), fresh.getBytes(StandardCharsets.UTF_8));
+        };
+        MetaTemplateConnection connection = connection(MetaStubServer.ACCESS_TOKEN, Duration.ofSeconds(10));
+        MetaTemplateDefinitionSource source = new MetaTemplateDefinitionSource(transport,
+                tenant -> Optional.of(connection), Duration.ofMinutes(10), 100, Clock.fixed(NOW, ZoneOffset.UTC),
+                nanos::get);
+
+        CompletableFuture<WhatsAppTemplateLookup> slow = CompletableFuture.supplyAsync(
+                () -> source.find(null, "order_shipped", "en"));
+        assertThat(firstRequestStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(source.refresh(null, "order_shipped", "en").definition().status()).isEqualTo(Status.APPROVED);
+        releaseFirst.countDown();
+        assertThat(slow.get(5, TimeUnit.SECONDS).definition().status()).isEqualTo(Status.PENDING);
+
+        assertThat(source.find(null, "order_shipped", "en").definition().status())
+                .as("the refreshed answer stays cached").isEqualTo(Status.APPROVED);
+        assertThat(calls.get()).isEqualTo(2);
+    }
+
+    @Test
+    void aResolverReturningNullIsUnavailable() {
+        WhatsAppTemplateLookup lookup = source(tenant -> null).find(null, "order_shipped", "en");
+
+        assertThat(lookup.outcome()).isEqualTo(Outcome.UNAVAILABLE);
+        assertThat(lookup.message()).contains("NullPointerException");
+    }
+
+    private static boolean awaitQuietly(CountDownLatch latch) {
+        try {
+            return latch.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     @Test
@@ -357,11 +436,13 @@ class MetaTemplateDefinitionSourceTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new MetaTemplateDefinitionSource(null, none, Duration.ofMinutes(1), 0))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new MetaTemplateConnection(stub.baseUri(), "v25.0", Duration.ofSeconds(1), "t",
-                "12/../34")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("numeric");
-        assertThatThrownBy(() -> new MetaTemplateConnection(stub.baseUri(), "v25.0", Duration.ofSeconds(1), " ",
-                WABA_ID)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new MetaTemplateConnection(stub.baseUri(), "v25.0", Duration.ZERO, "t", WABA_ID))
+        URI base = stub.baseUri();
+        Duration second = Duration.ofSeconds(1);
+        assertThatThrownBy(() -> new MetaTemplateConnection(base, "v25.0", second, "t", "12/../34"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("numeric");
+        assertThatThrownBy(() -> new MetaTemplateConnection(base, "v25.0", second, " ", WABA_ID))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new MetaTemplateConnection(base, "v25.0", Duration.ZERO, "t", WABA_ID))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(MetaTemplateConnection.of(MetaSettings.defaults(), "t", " 12 ").templatesUri())
                 .isEqualTo(URI.create("https://graph.facebook.com/v25.0/12/message_templates"));

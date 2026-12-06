@@ -101,7 +101,7 @@ public record WhatsAppTemplatePreview(
      * A run of literal text or one placeholder. Concatenating the {@code text} of every segment
      * gives the rendered text.
      *
-     * @param type        {@value #TEXT} or {@value #VARIABLE}
+     * @param type        {@value #TYPE_TEXT} or {@value #TYPE_VARIABLE}
      * @param text        the literal text, or for a variable its value, or its placeholder when it has no value
      * @param index       the placeholder's position, 1 for {@code {{1}}}; {@code null} for text and
      *                    for a named placeholder
@@ -113,9 +113,9 @@ public record WhatsAppTemplatePreview(
     public record Segment(String type, String text, Integer index, String placeholder, String key, String value) {
 
         /** Segment type of literal text. */
-        public static final String TEXT = "text";
+        public static final String TYPE_TEXT = "text";
         /** Segment type of a placeholder. */
-        public static final String VARIABLE = "variable";
+        public static final String TYPE_VARIABLE = "variable";
     }
 
     /**

@@ -53,7 +53,8 @@ Authorization: Bearer {access-token}
 - Only documented fields are requested: Graph refuses the whole call when one field is unknown.
 - The `name` filter is not an exact match at Meta, so the exact name and the language (case-insensitive) are picked from the answer.
 - Pagination follows `paging.cursors.after` while Meta reports a `next` page, at most 20 pages, always on the configured `base-url`: Meta's absolute `next` link is never followed, so the token cannot go to another host.
-- One lookup takes at most the provider's `timeout` (default 10s) across all its pages; each request gets what is left of it.
+- The requests of one lookup take at most the provider's `timeout` (default 10s) together, measured on a monotonic clock; each request gets what is left of it, and the whole exchange, response body included, is abandoned (and its thread interrupted) when the budget runs out.
+  Resolving the connection, which may call a `MetaCredentialsProvider`, runs before and outside that budget, also on a cache hit; a slow credentials provider delays the preview by its own duration.
 - `quality_score.score` becomes `qualityRating`.
   `rejected_reason` is the `reason` unless it is `NONE`; the template object has no field for why a template is paused or disabled, so for those the reason states the status and the quality rating (`Paused by Meta; quality rating RED`).
 - An HTTP error becomes `UNAVAILABLE` with the status and Graph's error code and message (`Meta answered HTTP 401 (code 190): Invalid OAuth access token.`); messages are cut to 300 characters and the token is replaced by `(hidden)` should Meta ever echo it.
@@ -64,6 +65,8 @@ Authorization: Bearer {access-token}
 Tenants sharing an account share entries.
 `UNAVAILABLE` is not cached, so the next preview asks again.
 `evict`, `refresh` and `evictAll` drop entries.
+`refresh` asks Meta without reading the cache.
+A lookup that started before an eviction never writes its older answer back: evictions are numbered, and a lookup stores its answer only when no eviction of its key (or of all keys) happened since it started.
 
 **Connections.**
 `MetaTemplateConnectionResolver` finds the tenant's `MetaTemplateConnection` (base URL, API version, timeout, token, WABA id).
@@ -123,6 +126,7 @@ Without one it returns nothing, as in 1.6.0.
 - `resolvedUrl` is always present for a URL button: the approved URL when there is no suffix or no value.
 - `variables` compares, per part, how many variables the binding gives (`bound`) with how many placeholders the approved text has (`expected`), lists the placeholders without a variable (`missing`, including named placeholders such as `{{first_name}}`, which a positional binding cannot fill) and the variables without a placeholder (`unused`).
   Buttons are checked for every URL button and for every binding button that points at no button or names `url` for a button that is not one.
+- Only a `url` binding fills a URL button's suffix, as on the send path, where other button types send their own parameter; a binding of another type at a URL button's index is reported as unused and leaves `{{1}}` missing.
 - Without a definition (`lookup` other than `FOUND`) only `channel`, `name`, `language`, `lookup` and `message` are set and `buttons` is empty.
 
 ### Enabling
@@ -159,15 +163,18 @@ The standalone server reads the WABA id from `WHATSAPP_META_WABA_ID`.
 - With a WABA id and a template store, the WhatsApp preview shows the approved wording with the sample values, the approval state and a variable check, and a refresh endpoint re-reads Meta.
 - Hosts without the WABA id (or without the Meta module or a store) get identical results from every admin call: no payload, no seeded sample model, no network call.
 - The send path is unchanged: it neither reads nor waits on definitions.
-- Each preview may call Meta once per TTL per template; the call needs the `whatsapp_business_management` permission on the token, which a sending-only token may lack (the preview then shows `UNAVAILABLE` with Meta's message).
+- Meta is called at most once per TTL per account, template and language while lookups succeed or find nothing, plus one call per explicit refresh, each lookup reading up to 20 pages.
+  While Meta fails, every preview asks again, because `UNAVAILABLE` is not cached.
+- The call needs the `whatsapp_business_management` permission on the token, which a sending-only token may lack; a lookup that reaches Meta then shows `UNAVAILABLE` with Meta's message.
+  The cache key has no token, so a tenant whose token lacks the permission can still be served an entry another tenant on the same account cached.
 - A custom `MetaHttpTransport` that ignored the request method now has to honour `GET`.
 
 ## Testing
 
-- `MetaTemplateDefinitionSourceTest` (loopback Graph stub): approved with every component and button type, exact name and language among similar templates, paused with a reason, rejected and unknown statuses, not found (cached), pagination on the configured host with the cursor encoded, the page limit, 401 (not cached, token absent from logs and messages), 500, an echoed token scrubbed, a timeout bounded by the connection timeout, connection refused, a non-list answer, not connected, a failing resolver, TTL expiry, refresh, evict and evictAll.
+- `MetaTemplateDefinitionSourceTest` (loopback Graph stub): a stalled transport abandoned at the deadline, a lookup that started before a refresh not writing back, a resolver returning null, approved with every component and button type, exact name and language among similar templates, paused with a reason, rejected and unknown statuses, not found (cached), pagination on the configured host with the cursor encoded, the page limit, 401 (not cached, token absent from logs and messages), 500, an echoed token scrubbed, a timeout bounded by the connection timeout, connection refused, a non-list answer, not connected, a failing resolver, TTL expiry, refresh, evict and evictAll.
 - `PropertiesMetaTemplateConnectionResolverTest`: static properties, no WABA id or token, tenant fallback, a credentials provider and its WABA id, provider selection by name, bean name and class, a disabled channel, channel config merged under the provider, invalid settings.
 - `MetaTemplateDefinitionAutoConfigurationTest`: the source with a WABA id and a store end to end through the admin service (preview, cache, refresh), none without a WABA id (1.6.0 preview), none without a store, `enabled` both ways, user beans backing the defaults off.
-- `WhatsAppTemplatePreviewTest`: segments with a header variable, the URL suffix, values missing, the 6-against-7 mismatch with `{{7}}` missing, unused variables, named placeholders, media headers, buttons without a binding, outcomes without a definition.
+- `WhatsAppTemplatePreviewTest`: segments with a header variable, the URL suffix, a quick-reply binding at a URL button, values missing, the 6-against-7 mismatch with `{{7}}` missing, unused variables, named placeholders, media headers, buttons without a binding, outcomes without a definition.
 - `WhatsAppTemplateCatalogDefinitionsTest`: lookups for the layer's tenant, refresh, a throwing source, content that is not a binding, the sample model, no source, `fromJson`, the auto-configured admin service with a source bean.
 - `TemplateAdminServiceCatalogPreviewTest`: payload on preview only, never on validate or invalid JSON, a failing catalog, refresh of effective and draft content, refusals, the seeded sample model, a 1.6.0 catalog unchanged.
 - `TemplateAdminControllerTest`: the refresh endpoint (200, 404, 400).

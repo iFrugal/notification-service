@@ -56,7 +56,7 @@ class WhatsAppTemplateCatalogTest {
                     WhatsAppChannelAutoConfiguration.class));
 
     @Test
-    void toJson_writesTheDocumentedShapeThatTheStoreReads() throws Exception {
+    void toJson_writesTheDocumentedShapeThatTheStoreReads() {
         WhatsAppTemplateBinding binding = new WhatsAppTemplateBinding("order_shipped", "en_US",
                 List.of("customerName"), List.of("customerName", "orderNumber"),
                 List.of(new WhatsAppTemplateBinding.Button(0, "url", "trackingToken")));

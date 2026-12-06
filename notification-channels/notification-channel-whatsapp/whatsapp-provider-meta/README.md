@@ -108,7 +108,7 @@ notification:
 | `notification.whatsapp.meta.template-definitions.cache-max-size` | `1000` | Most cached definitions |
 
 The preview reads `GET {base-url}/{api-version}/{waba-id}/message_templates?name=...&fields=name,language,status,category,components,quality_score,rejected_reason` with the tenant's token, which needs the `whatsapp_business_management` permission.
-A lookup takes at most the provider's `timeout` across all pages and never fails the admin call: a missing template is `NOT_FOUND`, an error `UNAVAILABLE` with Meta's message, a tenant without a WABA id `NOT_CONNECTED`.
+The requests of a lookup take at most the provider's `timeout` together (resolving credentials runs outside it), and a lookup never fails the admin call: a missing template is `NOT_FOUND`, an error `UNAVAILABLE` with Meta's message, a tenant without a WABA id `NOT_CONNECTED`.
 `POST /admin/templates/whatsapp/{templateId}/refresh` drops the cached definition and reads it again.
 The token never appears in logs or messages.
 Declare a `MetaTemplateConnectionResolver` bean to find each tenant's account another way, or a `WhatsAppTemplateDefinitionSource` bean to replace the source.

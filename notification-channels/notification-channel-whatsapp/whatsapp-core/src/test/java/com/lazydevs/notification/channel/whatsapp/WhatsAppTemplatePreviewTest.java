@@ -187,6 +187,23 @@ class WhatsAppTemplatePreviewTest {
     }
 
     @Test
+    void onlyAUrlBindingFillsAUrlButton() {
+        WhatsAppTemplateBinding quickReplyAtUrl = new WhatsAppTemplateBinding("order_shipped", "en",
+                List.of("customerName"), List.of("customerName", "orderNumber"),
+                List.of(new WhatsAppTemplateBinding.Button(0, "quick_reply", "trackingToken")));
+
+        WhatsAppTemplatePreview preview = WhatsAppTemplatePreview.of(quickReplyAtUrl,
+                WhatsAppTemplateLookup.found(APPROVED), MODEL);
+
+        WhatsAppTemplatePreview.ButtonPreview track = preview.buttons().getFirst();
+        assertThat(track.variable()).isNull();
+        assertThat(track.resolvedUrl()).isEqualTo("https://shop.example/t/{{1}}");
+        assertThat(preview.variables().buttons()).singleElement()
+                .isEqualTo(new VariableCheck("button", 0, 1, 1, false, List.of("{{1}}"), List.of("trackingToken")));
+        assertThat(preview.variables().ok()).isFalse();
+    }
+
+    @Test
     void withoutADefinitionOnlyTheLookupIsReported() {
         for (WhatsAppTemplateLookup lookup : List.of(WhatsAppTemplateLookup.notFound("no such template"),
                 WhatsAppTemplateLookup.unavailable("Meta answered HTTP 500"),

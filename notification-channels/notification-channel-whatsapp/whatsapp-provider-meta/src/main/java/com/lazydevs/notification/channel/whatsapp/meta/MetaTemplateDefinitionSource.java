@@ -14,11 +14,17 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Reads approved message templates from the WhatsApp Cloud API (DD-45):
@@ -30,11 +36,15 @@ import java.util.Optional;
  *       template in that language is {@code NOT_FOUND}; no answer, an HTTP error, an
  *       unreadable body or a failing {@link MetaTemplateConnectionResolver} is
  *       {@code UNAVAILABLE} with a message.</li>
- *   <li>One lookup takes at most the connection's timeout (the provider's {@code timeout},
- *       default 10s) across all its pages, and at most {@value #MAX_PAGES} pages.</li>
+ *   <li>The requests of one lookup take at most the connection's timeout (the provider's
+ *       {@code timeout}, default 10s) together, measured on a monotonic clock and enforced around
+ *       the whole exchange including the body, and at most {@value #MAX_PAGES} pages. Resolving
+ *       the connection (a {@link MetaCredentialsProvider}, for example) runs before and outside
+ *       that budget.</li>
  *   <li>{@code FOUND} and {@code NOT_FOUND} are cached per account, template name and language
  *       for the TTL, in a bounded cache; {@code UNAVAILABLE} is not cached, so the next lookup
- *       asks again. {@link #evict}, {@link #refresh} and {@link #evictAll} drop entries.</li>
+ *       asks again. {@link #evict}, {@link #refresh} and {@link #evictAll} drop entries, and a
+ *       lookup that started before an eviction never writes its older answer back.</li>
  *   <li>Logs and messages never contain the access token.</li>
  * </ul>
  *
@@ -57,10 +67,18 @@ public class MetaTemplateDefinitionSource implements WhatsAppTemplateDefinitionS
     static final String NOT_CONNECTED_MESSAGE = "No WhatsApp Business Account is connected for this tenant: set"
             + " 'waba-id' next to 'phone-number-id' in its Meta provider properties";
 
+    /** Runs each request so the whole exchange, body included, can be bounded and abandoned. */
+    private static final ExecutorService REQUESTS = Executors.newVirtualThreadPerTaskExecutor();
+
     private final MetaHttpTransport transport;
     private final MetaTemplateConnectionResolver connections;
     private final Clock clock;
+    private final Ticker ticker;
     private final Cache<CacheKey, WhatsAppTemplateLookup> cache;
+    /** Sequence of evictions; a lookup only stores its answer when no eviction happened since it started. */
+    private final AtomicLong evictions = new AtomicLong();
+    private final Cache<CacheKey, Long> evictedAt;
+    private volatile long evictedAllAt;
 
     /**
      * @param transport    the HTTP transport; {@code null} means {@link JdkMetaHttpTransport#shared()}
@@ -86,43 +104,21 @@ public class MetaTemplateDefinitionSource implements WhatsAppTemplateDefinitionS
         this.transport = transport != null ? transport : JdkMetaHttpTransport.shared();
         this.connections = Objects.requireNonNull(connections, "connections");
         this.clock = Objects.requireNonNull(clock, "clock");
-        this.cache = Caffeine.newBuilder()
-                .expireAfterWrite(cacheTtl)
-                .maximumSize(cacheMaxSize)
-                .ticker(Objects.requireNonNull(ticker, "ticker"))
+        this.ticker = Objects.requireNonNull(ticker, "ticker");
+        this.cache = Caffeine.newBuilder().expireAfterWrite(cacheTtl).maximumSize(cacheMaxSize).ticker(ticker).build();
+        this.evictedAt = Caffeine.newBuilder().expireAfterWrite(cacheTtl).maximumSize(cacheMaxSize).ticker(ticker)
                 .build();
     }
 
     @Override
     public WhatsAppTemplateLookup find(String tenantId, String name, String language) {
-        if (name == null || name.isBlank() || language == null || language.isBlank()) {
-            return WhatsAppTemplateLookup.notFound("A template name and a language are required");
-        }
-        String wantedName = name.strip();
-        String wantedLanguage = language.strip();
-        MetaTemplateConnection connection;
-        try {
-            Optional<MetaTemplateConnection> resolved = connections.resolve(tenantId);
-            if (resolved == null || resolved.isEmpty()) {
-                return WhatsAppTemplateLookup.notConnected(NOT_CONNECTED_MESSAGE);
-            }
-            connection = resolved.get();
-        } catch (RuntimeException e) {
-            log.warn("Meta template definitions: the connection could not be resolved: {}",
-                    e.getClass().getSimpleName());
-            return WhatsAppTemplateLookup.unavailable("The Meta connection could not be resolved ("
-                    + e.getClass().getSimpleName() + ")");
-        }
-        CacheKey key = CacheKey.of(connection, wantedName, wantedLanguage);
-        WhatsAppTemplateLookup cached = cache.getIfPresent(key);
-        if (cached != null) {
-            return cached;
-        }
-        WhatsAppTemplateLookup fetched = fetch(connection, wantedName, wantedLanguage);
-        if (fetched.outcome() != WhatsAppTemplateLookup.Outcome.UNAVAILABLE) {
-            cache.put(key, fetched);
-        }
-        return fetched;
+        return lookup(tenantId, name, language, false);
+    }
+
+    /** Evicts, then asks Meta without reading the cache, and caches the fresh answer. */
+    @Override
+    public WhatsAppTemplateLookup refresh(String tenantId, String name, String language) {
+        return lookup(tenantId, name, language, true);
     }
 
     @Override
@@ -131,11 +127,8 @@ public class MetaTemplateDefinitionSource implements WhatsAppTemplateDefinitionS
             return;
         }
         try {
-            Optional<MetaTemplateConnection> resolved = connections.resolve(tenantId);
-            if (resolved != null) {
-                resolved.ifPresent(connection ->
-                        cache.invalidate(CacheKey.of(connection, name.strip(), language.strip())));
-            }
+            connections.resolve(tenantId)
+                    .ifPresent(connection -> evict(CacheKey.of(connection, name.strip(), language.strip())));
         } catch (RuntimeException e) {
             log.debug("Meta template definitions: nothing evicted, the connection could not be resolved: {}",
                     e.getClass().getSimpleName());
@@ -144,62 +137,153 @@ public class MetaTemplateDefinitionSource implements WhatsAppTemplateDefinitionS
 
     /** Forget every cached definition. */
     public void evictAll() {
+        evictedAllAt = evictions.incrementAndGet();
         cache.invalidateAll();
     }
 
+    private void evict(CacheKey key) {
+        // Record first, then invalidate: a lookup storing concurrently either sees the record or is removed.
+        evictedAt.put(key, evictions.incrementAndGet());
+        cache.invalidate(key);
+    }
+
+    private WhatsAppTemplateLookup lookup(String tenantId, String name, String language, boolean refresh) {
+        if (name == null || name.isBlank() || language == null || language.isBlank()) {
+            return WhatsAppTemplateLookup.notFound("A template name and a language are required");
+        }
+        String wantedName = name.strip();
+        String wantedLanguage = language.strip();
+        MetaTemplateConnection connection;
+        try {
+            Optional<MetaTemplateConnection> resolved = connections.resolve(tenantId);
+            if (resolved.isEmpty()) {
+                return WhatsAppTemplateLookup.notConnected(NOT_CONNECTED_MESSAGE);
+            }
+            connection = resolved.get();
+        } catch (RuntimeException e) {
+            // Includes a resolver that returns null instead of an empty Optional.
+            log.warn("Meta template definitions: the connection could not be resolved: {}",
+                    e.getClass().getSimpleName());
+            return WhatsAppTemplateLookup.unavailable("The Meta connection could not be resolved ("
+                    + e.getClass().getSimpleName() + ")");
+        }
+        CacheKey key = CacheKey.of(connection, wantedName, wantedLanguage);
+        if (refresh) {
+            evict(key);
+        } else {
+            WhatsAppTemplateLookup cached = cache.getIfPresent(key);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        long started = evictions.get();
+        WhatsAppTemplateLookup fetched = fetch(connection, wantedName, wantedLanguage);
+        if (fetched.outcome() != WhatsAppTemplateLookup.Outcome.UNAVAILABLE) {
+            store(key, fetched, started);
+        }
+        return fetched;
+    }
+
+    /** Cache {@code fetched} unless an eviction happened after the lookup started. */
+    private void store(CacheKey key, WhatsAppTemplateLookup fetched, long started) {
+        cache.asMap().compute(key, (k, current) -> {
+            Long evicted = evictedAt.getIfPresent(k);
+            boolean stale = evictedAllAt > started || (evicted != null && evicted > started);
+            return stale ? current : fetched;
+        });
+    }
+
     private WhatsAppTemplateLookup fetch(MetaTemplateConnection connection, String name, String language) {
-        Instant deadline = clock.instant().plus(connection.timeout());
-        String query = "?name=" + encode(name) + "&fields=" + encode(MetaTemplateJson.FIELDS);
-        URI first = URI.create(connection.templatesUri() + query);
+        long deadline = ticker.read() + connection.timeout().toNanos();
+        URI first = URI.create(connection.templatesUri() + "?name=" + encode(name) + "&fields="
+                + encode(MetaTemplateJson.FIELDS));
         URI uri = first;
         for (int page = 1; page <= MAX_PAGES; page++) {
-            Duration remaining = Duration.between(clock.instant(), deadline);
-            if (remaining.isZero() || remaining.isNegative()) {
-                return unavailable(connection, name, language,
-                        "Meta did not answer within " + connection.timeout());
+            Page result = page(connection, uri, deadline, name, language);
+            if (result.lookup() != null) {
+                return result.lookup();
             }
-            MetaHttpResponse response;
-            try {
-                response = transport.execute(new MetaHttpRequest("GET", uri, Map.of(
-                        "Authorization", "Bearer " + connection.accessToken(),
-                        "Accept", "application/json"), null, remaining));
-            } catch (MetaTransportException e) {
-                return unavailable(connection, name, language, "Meta could not be reached: " + e.getMessage());
-            } catch (RuntimeException e) {
-                return unavailable(connection, name, language,
-                        "Meta could not be reached (" + e.getClass().getSimpleName() + ")");
-            }
-            if (!response.isSuccess()) {
-                return unavailable(connection, name, language, httpError(response));
-            }
-            Optional<ObjectNode> body = MetaJson.readObject(response.body());
-            if (body.isEmpty() || !body.get().path("data").isArray()) {
-                return unavailable(connection, name, language, "Meta answered HTTP " + response.statusCode()
-                        + " without a list of templates");
-            }
-            for (JsonNode template : body.get().path("data")) {
-                if (MetaTemplateJson.matches(template, name, language)) {
-                    log.debug("Meta template definition {} ({}) read on page {}", name, language, page);
-                    return WhatsAppTemplateLookup.found(MetaTemplateJson.definition(template, clock.instant()));
-                }
-            }
-            JsonNode paging = body.get().path("paging");
-            String after = MetaJson.text(paging.path("cursors"), "after");
-            if (!paging.hasNonNull("next") || after == null || after.isBlank()) {
+            if (result.after() == null) {
                 return WhatsAppTemplateLookup.notFound("Meta has no template '" + name + "' in language '"
                         + language + "' in WhatsApp Business Account " + connection.businessAccountId());
             }
             // Follow our own URL with Meta's cursor, never Meta's absolute "next" link: the token goes only to base-url.
-            uri = URI.create(first + "&after=" + encode(after));
+            uri = URI.create(first + "&after=" + encode(result.after()));
         }
-        return unavailable(connection, name, language, "Meta listed more than " + MAX_PAGES
-                + " pages of templates named like '" + name + "' without this language");
+        return unavailable(connection, "Meta listed more than " + MAX_PAGES
+                + " pages of templates with a similar name without this language");
     }
 
-    private static WhatsAppTemplateLookup unavailable(MetaTemplateConnection connection, String name,
-                                                      String language, String message) {
+    /** One page: a final lookup (found or failed), or the cursor of the next page ({@code null} for none). */
+    private record Page(WhatsAppTemplateLookup lookup, String after) {
+    }
+
+    private Page page(MetaTemplateConnection connection, URI uri, long deadline, String name, String language) {
+        long remaining = deadline - ticker.read();
+        if (remaining <= 0) {
+            return new Page(unavailable(connection, "Meta did not answer within " + connection.timeout()), null);
+        }
+        MetaHttpResponse response;
+        try {
+            response = execute(new MetaHttpRequest("GET", uri, Map.of(
+                    "Authorization", "Bearer " + connection.accessToken(),
+                    "Accept", "application/json"), null, Duration.ofNanos(remaining)), remaining);
+        } catch (TimeoutException _) {
+            return new Page(unavailable(connection, "Meta did not answer within " + connection.timeout()), null);
+        } catch (MetaTransportException e) {
+            return new Page(unavailable(connection, "Meta could not be reached: " + e.getMessage()), null);
+        } catch (RuntimeException e) {
+            return new Page(unavailable(connection, "Meta could not be reached (" + e.getClass().getSimpleName()
+                    + ")"), null);
+        }
+        if (!response.isSuccess()) {
+            return new Page(unavailable(connection, httpError(response)), null);
+        }
+        Optional<ObjectNode> body = MetaJson.readObject(response.body());
+        if (body.isEmpty() || !body.get().path("data").isArray()) {
+            return new Page(unavailable(connection, "Meta answered HTTP " + response.statusCode()
+                    + " without a list of templates"), null);
+        }
+        for (JsonNode template : body.get().path("data")) {
+            if (MetaTemplateJson.matches(template, name, language)) {
+                return new Page(WhatsAppTemplateLookup.found(MetaTemplateJson.definition(template, clock.instant())),
+                        null);
+            }
+        }
+        JsonNode paging = body.get().path("paging");
+        String after = MetaJson.text(paging.path("cursors"), "after");
+        boolean more = paging.hasNonNull("next") && after != null && !after.isBlank();
+        return new Page(null, more ? after : null);
+    }
+
+    /**
+     * The transport's answer within {@code remainingNanos}, body included: a transport that keeps
+     * reading past it is interrupted and abandoned.
+     */
+    private MetaHttpResponse execute(MetaHttpRequest request, long remainingNanos)
+            throws MetaTransportException, TimeoutException {
+        Future<MetaHttpResponse> exchange = REQUESTS.submit(() -> transport.execute(request));
+        try {
+            return exchange.get(remainingNanos, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            exchange.cancel(true);
+            throw e;
+        } catch (InterruptedException e) {
+            exchange.cancel(true);
+            Thread.currentThread().interrupt();
+            throw MetaTransportException.afterSend("interrupted while waiting for Meta", e);
+        } catch (ExecutionException e) {
+            switch (e.getCause()) {
+                case MetaTransportException transportFailure -> throw transportFailure;
+                case RuntimeException runtime -> throw runtime;
+                default -> throw new IllegalStateException(e.getCause());
+            }
+        }
+    }
+
+    private static WhatsAppTemplateLookup unavailable(MetaTemplateConnection connection, String message) {
         String safe = scrub(message, connection.accessToken());
-        log.warn("Meta template definition {} ({}) unavailable: {}", name, language, safe);
+        log.warn("Meta template definition unavailable: {}", safe);
         return WhatsAppTemplateLookup.unavailable(safe);
     }
 
@@ -225,14 +309,16 @@ public class MetaTemplateDefinitionSource implements WhatsAppTemplateDefinitionS
     }
 
     /**
-     * Remove the token should it ever be echoed, and keep the message short. A token shorter than
-     * {@value #MIN_SCRUBBED_TOKEN_LENGTH} characters is not a real one and would only mangle the text.
+     * Remove the token should it ever be echoed, drop line breaks, and keep the message short. A
+     * token shorter than {@value #MIN_SCRUBBED_TOKEN_LENGTH} characters is not a real one and would
+     * only mangle the text.
      */
     static String scrub(String message, String token) {
         String safe = message == null ? "" : message;
         if (token != null && token.length() >= MIN_SCRUBBED_TOKEN_LENGTH) {
             safe = safe.replace(token, "(hidden)");
         }
+        safe = safe.replace('\r', ' ').replace('\n', ' ');
         return safe.length() > MAX_MESSAGE_LENGTH ? safe.substring(0, MAX_MESSAGE_LENGTH) + "..." : safe;
     }
 

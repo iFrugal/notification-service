@@ -51,6 +51,7 @@ import java.util.Set;
 public class WhatsAppTemplateCatalog implements TemplateCatalog {
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String INDEX = "index";
 
     private final WhatsAppTemplateRegistry registry;
     private final WhatsAppTemplateDefinitionSource definitions;
@@ -161,8 +162,9 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
         try {
             lookup = refresh ? definitions.refresh(tenant, name, language) : definitions.find(tenant, name, language);
         } catch (RuntimeException e) {
-            // The source must not throw; one that does must not break the admin API either.
-            log.warn("WhatsApp template definition source failed for {}: {}", key.name(), e.toString());
+            // The source must not throw; one that does must not break the admin API either. Only the
+            // exception class is logged: a message could carry a credential.
+            log.warn("WhatsApp template definition source failed: {}", e.getClass().getName());
             lookup = WhatsAppTemplateLookup.unavailable("The template definition could not be read ("
                     + e.getClass().getSimpleName() + ")");
         }
@@ -178,8 +180,7 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
         }
         try {
             return Optional.of(fromJson(content));
-        } catch (IllegalArgumentException e) {
-            log.debug("Not a WhatsApp binding: {}", e.getMessage());
+        } catch (IllegalArgumentException _) {
             return Optional.empty();
         }
     }
@@ -219,10 +220,10 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
         }
         List<WhatsAppTemplateBinding.Button> buttons = new ArrayList<>();
         for (JsonNode button : buttonNodes) {
-            if (!button.hasNonNull("index")) {
+            if (!button.hasNonNull(INDEX)) {
                 throw new IllegalArgumentException("button index is required");
             }
-            buttons.add(new WhatsAppTemplateBinding.Button(button.get("index").asInt(),
+            buttons.add(new WhatsAppTemplateBinding.Button(button.get(INDEX).asInt(),
                     text(button, "subType", "sub-type", "sub_type"), text(button, "variable")));
         }
         return new WhatsAppTemplateBinding(text(node, "name"), text(node, "language"), strings(node, "header"),
@@ -265,7 +266,7 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
         ArrayNode buttons = node.putArray("buttons");
         for (WhatsAppTemplateBinding.Button button : binding.buttons()) {
             buttons.addObject()
-                    .put("index", button.index())
+                    .put(INDEX, button.index())
                     .put("subType", button.subType())
                     .put("variable", button.variable());
         }
