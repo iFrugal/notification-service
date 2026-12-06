@@ -1,7 +1,10 @@
 package com.lazydevs.notification.channel.whatsapp.meta;
 
 /**
- * The HTTP client {@link MetaWhatsAppProvider} sends through.
+ * The HTTP client {@link MetaWhatsAppProvider} sends through, and
+ * {@link MetaTemplateDefinitionSource} reads template definitions through (since 1.7.0).
+ * Implementations must honour {@link MetaHttpRequest#method()}: sends are {@code POST},
+ * template reads {@code GET}.
  *
  * <p>The default is {@link JdkMetaHttpTransport}, built on {@code java.net.http}.
  * Replace it with a Spring bean of this type, for example to route through a

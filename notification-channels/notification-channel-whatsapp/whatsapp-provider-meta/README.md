@@ -33,7 +33,7 @@ notification:
               properties:
                 phone-number-id: ${WHATSAPP_META_PHONE_NUMBER_ID}  # <phone-number-id>, not the phone number
                 access-token: ${WHATSAPP_META_ACCESS_TOKEN}        # system user token with whatsapp_business_messaging
-                # waba-id: <waba-id>                               # optional, informational
+                # waba-id: <waba-id>                               # optional; turns on the template admin preview
                 # api-version: v25.0                               # default, pinned
                 # base-url: https://graph.facebook.com             # default
                 # timeout: 10s                                     # default, per request
@@ -52,7 +52,7 @@ notification:
 |----------|---------|---------|
 | `phone-number-id` | - | The sender's phone number id from the WhatsApp Manager; required without a `MetaCredentialsProvider` |
 | `access-token` | - | Bearer token; required without a `MetaCredentialsProvider` |
-| `waba-id` | - | WhatsApp Business Account id, optional |
+| `waba-id` | - | WhatsApp Business Account id, optional; with a template store it turns on the approved-template preview (see below) |
 | `api-version` | `v25.0` | Graph API version. Pinned: upgrading the library never moves you to another version; change it when you have tested the new one |
 | `base-url` | `https://graph.facebook.com` | https, or http to a loopback address (tests) |
 | `timeout` | `10s` | Per request; ISO-8601 or `500ms`, `10s`, `5m` |
@@ -75,6 +75,44 @@ It is called on every send, so cache with your own TTL.
 When the bean exists, `access-token` and `phone-number-id` in the properties are ignored (a WARN says so).
 If it throws, the send fails with `CREDENTIALS_UNAVAILABLE` (`TRANSIENT`, nothing was sent).
 `MetaCredentials.toString()` never prints the token.
+
+## Approved templates in the template admin preview
+
+Since 1.7.0 the template admin's WhatsApp preview can show the template Meta approved behind a binding, filled with the sample values, with its approval state and a check of the binding's variables (DD-45).
+It needs a template store (`notification.template.store.type: memory | jdbc`) and the WhatsApp Business Account id:
+
+```yaml
+notification:
+  tenants:
+    default:
+      channels:
+        whatsapp:
+          providers:
+            meta:
+              properties:
+                phone-number-id: ${WHATSAPP_META_PHONE_NUMBER_ID}
+                access-token: ${WHATSAPP_META_ACCESS_TOKEN}
+                waba-id: ${WHATSAPP_META_WABA_ID}      # turns the preview on
+  whatsapp:
+    meta:
+      template-definitions:
+        # enabled: true      # default: on when a tenant sets waba-id; true also without one, false: off
+        cache-ttl: 10m       # default
+        cache-max-size: 1000 # default
+```
+
+| Property | Default | Meaning |
+|----------|---------|---------|
+| `notification.whatsapp.meta.template-definitions.enabled` | on when a tenant sets `waba-id` | `true` for a `MetaCredentialsProvider` that returns the WABA id; `false` turns it off |
+| `notification.whatsapp.meta.template-definitions.cache-ttl` | `10m` | How long a definition (or a "not found") is cached; failures are not cached |
+| `notification.whatsapp.meta.template-definitions.cache-max-size` | `1000` | Most cached definitions |
+
+The preview reads `GET {base-url}/{api-version}/{waba-id}/message_templates?name=...&fields=name,language,status,category,components,quality_score,rejected_reason` with the tenant's token, which needs the `whatsapp_business_management` permission.
+A lookup takes at most the provider's `timeout` across all pages and never fails the admin call: a missing template is `NOT_FOUND`, an error `UNAVAILABLE` with Meta's message, a tenant without a WABA id `NOT_CONNECTED`.
+`POST /admin/templates/whatsapp/{templateId}/refresh` drops the cached definition and reads it again.
+The token never appears in logs or messages.
+Declare a `MetaTemplateConnectionResolver` bean to find each tenant's account another way, or a `WhatsAppTemplateDefinitionSource` bean to replace the source.
+A custom `MetaHttpTransport` must honour the request method: sends are `POST`, template reads `GET`.
 
 ## What is sent
 

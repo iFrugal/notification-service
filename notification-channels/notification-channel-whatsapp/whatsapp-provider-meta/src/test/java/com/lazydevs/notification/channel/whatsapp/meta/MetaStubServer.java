@@ -23,7 +23,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A loopback stand-in for the Graph API's {@code POST /{version}/{phone-number-id}/messages}
- * on {@code com.sun.net.httpserver}. No test touches the network.
+ * and {@code GET /{version}/{waba-id}/message_templates} on {@code com.sun.net.httpserver}.
+ * No test touches the network.
  *
  * <p>Answers 401 with Graph code 190 to a bearer token other than {@link #ACCESS_TOKEN},
  * otherwise the next scripted response, by default 200 with a new {@code wamid}.
@@ -59,8 +60,9 @@ final class MetaStubServer implements AutoCloseable {
         }
     }
 
-    /** One recorded call. */
-    record SendRequest(String path, String authorization, String contentType, ObjectNode body) {
+    /** One recorded call; {@code query} is the raw query string, {@code null} when there is none. */
+    record SendRequest(String path, String authorization, String contentType, ObjectNode body, String method,
+                       String query) {
     }
 
     MetaStubServer() {
@@ -122,7 +124,8 @@ final class MetaStubServer implements AutoCloseable {
             ObjectNode body = MetaJson.readObject(raw).orElse(MetaJson.MAPPER.createObjectNode());
             String authorization = exchange.getRequestHeaders().getFirst("Authorization");
             requests.add(new SendRequest(exchange.getRequestURI().getPath(), authorization,
-                    exchange.getRequestHeaders().getFirst("Content-Type"), body));
+                    exchange.getRequestHeaders().getFirst("Content-Type"), body, exchange.getRequestMethod(),
+                    exchange.getRequestURI().getRawQuery()));
             if (!("Bearer " + ACCESS_TOKEN).equals(authorization)) {
                 respond(exchange, StubResponse.of(401, graphError(190, "Invalid OAuth access token.")));
                 return;
