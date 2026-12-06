@@ -175,6 +175,23 @@ class TemplateAdminControllerTest {
     }
 
     @Test
+    void refreshReturnsTheLayersPreview_andIsRefusedWithoutACatalog() throws Exception {
+        mvcWithCatalog.perform(post(BASE + "/whatsapp/ORDER/refresh").param("tenantId", "globex"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.text").value(BINDING))
+                .andExpect(jsonPath("$.payload").value(nullValue()));
+        mvcWithCatalog.perform(post(BASE + "/whatsapp/NOPE/refresh"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("NOT_FOUND"));
+        mvcWithCatalog.perform(post(BASE + "/email/WELCOME/refresh"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_REQUEST"));
+        mvc.perform(post(BASE + "/whatsapp/ORDER/refresh"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void previewAndValidateAnswer200WithProblems() throws Exception {
         call(post(BASE + "/email/WELCOME/preview"), Map.of("content", WELCOME,
                 "model", Map.of("user", Map.of("name", "Ada"))))

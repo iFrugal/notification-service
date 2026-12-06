@@ -56,7 +56,7 @@ class WhatsAppTemplateCatalogTest {
                     WhatsAppChannelAutoConfiguration.class));
 
     @Test
-    void toJson_writesTheDocumentedShapeThatTheStoreReads() throws Exception {
+    void toJson_writesTheDocumentedShapeThatTheStoreReads() {
         WhatsAppTemplateBinding binding = new WhatsAppTemplateBinding("order_shipped", "en_US",
                 List.of("customerName"), List.of("customerName", "orderNumber"),
                 List.of(new WhatsAppTemplateBinding.Button(0, "url", "trackingToken")));
@@ -139,6 +139,9 @@ class WhatsAppTemplateCatalogTest {
                     assertThat(globex.inheritedContent()).contains("\"body\" : [ \"customerName\" ]");
                     assertThat(admin.preview(globex.key(), globex.inheritedContent(), null).text())
                             .isEqualTo(globex.inheritedContent());
+                    assertThat(admin.preview(globex.key(), globex.inheritedContent(), null).payload())
+                            .as("no definition source: the 1.6.0 preview, without payload").isNull();
+                    assertThat(globex.sampleModel()).as("no definition source: no seeded sample model").isEmpty();
 
                     TemplateStoreException refused = catchThrowableOfType(TemplateStoreException.class,
                             () -> admin.saveDraft(globex.key(), "{}", null, 0, "ann", null));

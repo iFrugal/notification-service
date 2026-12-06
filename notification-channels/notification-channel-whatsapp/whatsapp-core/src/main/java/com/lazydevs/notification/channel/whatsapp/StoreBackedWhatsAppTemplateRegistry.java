@@ -1,8 +1,5 @@
 package com.lazydevs.notification.channel.whatsapp;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.lazydevs.notification.api.template.TemplateChangeListener;
@@ -14,7 +11,6 @@ import com.lazydevs.notification.api.template.TemplateVersion;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -61,7 +57,6 @@ public class StoreBackedWhatsAppTemplateRegistry implements WhatsAppTemplateRegi
     private final TemplateStore store;
     private final WhatsAppTemplateRegistry fallback;
     private final Cache<TemplateKey, Stored> cache;
-    private final ObjectMapper json = new ObjectMapper();
 
     /**
      * @param fallback the YAML registry, or any other; a {@link PropertiesWhatsAppTemplateRegistry}
@@ -214,7 +209,7 @@ public class StoreBackedWhatsAppTemplateRegistry implements WhatsAppTemplateRegi
         }
         try {
             return new Stored(true, parse(version.content()));
-        } catch (RuntimeException | JsonProcessingException e) {
+        } catch (RuntimeException e) {
             log.warn("WhatsApp binding {} v{} in the template store is not valid: {}", key.name(), version.version(),
                     e.getMessage());
             return Stored.UNSENDABLE;
@@ -226,48 +221,8 @@ public class StoreBackedWhatsAppTemplateRegistry implements WhatsAppTemplateRegi
      *
      * @throws IllegalArgumentException when a required value is missing
      */
-    WhatsAppTemplateBinding parse(String content) throws JsonProcessingException {
-        JsonNode node = json.readTree(content);
-        if (node == null || !node.isObject()) {
-            throw new IllegalArgumentException("a binding must be a JSON object");
-        }
-        JsonNode buttonNodes = node.path("buttons");
-        if (!buttonNodes.isMissingNode() && !buttonNodes.isNull() && !buttonNodes.isArray()) {
-            throw new IllegalArgumentException("buttons must be an array");
-        }
-        List<WhatsAppTemplateBinding.Button> buttons = new ArrayList<>();
-        for (JsonNode button : buttonNodes) {
-            if (!button.hasNonNull("index")) {
-                throw new IllegalArgumentException("button index is required");
-            }
-            buttons.add(new WhatsAppTemplateBinding.Button(button.get("index").asInt(),
-                    text(button, "subType", "sub-type", "sub_type"), text(button, "variable")));
-        }
-        return new WhatsAppTemplateBinding(text(node, "name"), text(node, "language"), strings(node, "header"),
-                strings(node, "body"), buttons);
-    }
-
-    private static String text(JsonNode node, String... names) {
-        for (String name : names) {
-            if (node.hasNonNull(name)) {
-                return node.get(name).asText();
-            }
-        }
-        return null;
-    }
-
-    /** A list of variable names; absent or {@code null} is empty, anything but an array is refused. */
-    private static List<String> strings(JsonNode node, String field) {
-        JsonNode array = node.path(field);
-        if (array.isMissingNode() || array.isNull()) {
-            return List.of();
-        }
-        if (!array.isArray()) {
-            throw new IllegalArgumentException(field + " must be an array of variable names");
-        }
-        List<String> values = new ArrayList<>();
-        array.forEach(value -> values.add(value.isNull() ? null : value.asText()));
-        return values;
+    WhatsAppTemplateBinding parse(String content) {
+        return WhatsAppTemplateCatalog.fromJson(content);
     }
 
     @Override

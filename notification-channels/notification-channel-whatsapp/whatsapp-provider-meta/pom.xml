@@ -27,6 +27,13 @@
             <artifactId>whatsapp-core</artifactId>
         </dependency>
 
+        <!-- Cache of template definitions (DD-45); comes through whatsapp-core,
+             declared because this module uses it directly. -->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
+
         <!-- Testing: ApplicationContextRunner, Logback ListAppender -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
