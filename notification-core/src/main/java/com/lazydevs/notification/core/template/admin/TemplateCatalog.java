@@ -87,4 +87,19 @@ public interface TemplateCatalog {
     default Map<String, Object> sampleModel(String content) {
         return Map.of();
     }
+
+    /**
+     * {@link #sampleModel(String)} for {@code key}'s layer, which the admin service calls; a catalog
+     * whose sample values depend on the tenant, such as a WhatsApp binding filled with the example
+     * values its provider stores for the tenant's template (DD-45), overrides this one. Must not
+     * throw; may be slow on a cold cache, since it may ask a provider.
+     *
+     * @param key     the template and layer
+     * @param content the content
+     * @return the model, empty for none; never {@code null}. The default is {@link #sampleModel(String)}.
+     * @since 1.7.1
+     */
+    default Map<String, Object> sampleModel(TemplateKey key, String content) {
+        return sampleModel(content);
+    }
 }

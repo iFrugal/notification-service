@@ -95,11 +95,12 @@ With one, a WhatsApp preview in the template admin returns a `WhatsAppTemplatePr
 
 - `lookup` (`FOUND`, `NOT_FOUND`, `UNAVAILABLE`, `NOT_CONNECTED`) and a `message` when there is no definition;
 - `definition`: `status`, `category`, `qualityRating`, `reason`, `fetchedAt`;
-- `header`, `body`, `footer`: `raw` with `{{n}}`, `rendered` with the sample values, and `segments` of type `text` or `variable` (`index`, `placeholder`, `key`, `value`), binding variable `i` filling `{{i+1}}`;
-- `buttons`: `type`, `text`, `url`, `resolvedUrl` (the dynamic suffix filled from the binding button's variable), `phoneNumber`;
+- `header`, `body`, `footer`: `raw` with `{{n}}`, `rendered` with the sample values, and `segments` of type `text` or `variable` (`index`, `placeholder`, `key`, `value`, and since 1.7.1 `example` and `sampleSource`), binding variable `i` filling `{{i+1}}`;
+- `buttons`: `type`, `text`, `url`, `resolvedUrl` (the dynamic suffix filled from the binding button's variable), `phoneNumber`, and since 1.7.1 `example` and `sampleSource`;
 - `variables`: per header, body and URL button, `bound` against `expected` with the `missing` placeholders and `unused` variables.
 
-The sample model of a binding without one lists its variable keys with empty values.
+The sample model of a binding without one lists its variable keys; since 1.7.1 each holds the provider's example value for its placeholder (empty when there is none, or when the template is not found).
+A placeholder whose sample value is empty or absent shows the provider's example (`sampleSource` `meta-example`); a non-empty value from the model wins (`sampleSource` `model`).
 Without a source the preview is the binding JSON only, as in 1.6.0.
 `WhatsAppTemplatePreview.of(binding, lookup, model)` builds the same payload for your own code.
 

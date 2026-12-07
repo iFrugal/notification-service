@@ -163,8 +163,8 @@ class TemplateAdminServiceCatalogPreviewTest {
 
         assertThat(refreshed.ok()).isTrue();
         assertThat(refreshed.text()).isEqualTo(ORDER);
-        assertThat(refreshed.payload()).isEqualTo(Map.of("name", "order_shipped", "refreshed", true,
-                "model", Map.of("customerName", "")));
+        assertThat(refreshed.payload()).as("no catalog seed: it may come from the definition being refreshed")
+                .isEqualTo(Map.of("name", "order_shipped", "refreshed", true, "model", Map.of()));
         assertThat(catalog.calls).containsExactly("refresh default order_shipped_v2",
                 "refresh default order_shipped");
     }
@@ -198,6 +198,73 @@ class TemplateAdminServiceCatalogPreviewTest {
                 new TemplateAdminService.Options(TemplateAdminService.DEFAULT_EDITABLE_CHANNELS, 4096, 50, List.of(),
                         List.of(catalog)), key -> Optional.of(Map.of("customerName", "Asha")), key -> { });
         assertThat(withSamples.get(DEFAULT_ORDER).sampleModel()).isEqualTo(Map.of("customerName", "Asha"));
+    }
+
+    /** A 1.7.1 catalog whose sample model depends on the layer, as one filled with provider examples. */
+    static final class KeyedSampleCatalog implements TemplateCatalog {
+        final List<TemplateKey> keys = new CopyOnWriteArrayList<>();
+        volatile boolean fail;
+
+        @Override
+        public String channel() {
+            return "whatsapp";
+        }
+
+        @Override
+        public Set<String> tenants() {
+            return Set.of();
+        }
+
+        @Override
+        public Map<String, String> templates(String tenantId) {
+            return tenantId == null ? Map.of("ORDER", ORDER) : Map.of();
+        }
+
+        @Override
+        public Map<String, Object> sampleModel(String content) {
+            return Map.of("customerName", "");
+        }
+
+        @Override
+        public Map<String, Object> sampleModel(TemplateKey key, String content) {
+            keys.add(key);
+            if (fail) {
+                throw new IllegalStateException("boom");
+            }
+            return Map.of("customerName", "Priya");
+        }
+    }
+
+    @Test
+    void getSeedsTheKeyedSampleModelForTheLayer_belowAStoredOne() {
+        KeyedSampleCatalog keyed = new KeyedSampleCatalog();
+        TemplateAdminService service = service(keyed);
+
+        assertThat(service.get(ACME_ORDER).sampleModel()).isEqualTo(Map.of("customerName", "Priya"));
+        assertThat(keyed.keys).containsExactly(ACME_ORDER);
+
+        store.saveDraft(ACME_ORDER, TemplateVersion.JSON, ORDER, "{\"customerName\":\"Asha\"}", 0, "ann", null);
+        assertThat(service.get(ACME_ORDER).sampleModel()).as("a stored sample model wins")
+                .isEqualTo(Map.of("customerName", "Asha"));
+        assertThat(keyed.keys).hasSize(1);
+
+        keyed.fail = true;
+        assertThat(service.get(DEFAULT_ORDER).sampleModel()).as("a failing catalog seeds nothing").isEmpty();
+    }
+
+    @Test
+    void refreshNeverReadsTheCatalogSeed_butKeepsAStoredSampleModel() {
+        KeyedSampleCatalog keyed = new KeyedSampleCatalog();
+        TemplateAdminService service = service(keyed);
+
+        service.refresh(ACME_ORDER);
+        assertThat(keyed.keys).as("the seed would read the definition before it is fetched again").isEmpty();
+
+        store.saveDraft(ACME_ORDER, TemplateVersion.JSON, ORDER, "{\"customerName\":\"Asha\"}", 0, "ann", null);
+        TemplateAdminService recording = service(catalog);
+        store.saveDraft(DEFAULT_ORDER, TemplateVersion.JSON, ORDER, "{\"customerName\":\"Asha\"}", 0, "ann", null);
+        assertThat(recording.refresh(DEFAULT_ORDER).payload()).isEqualTo(Map.of("name", "order_shipped",
+                "refreshed", true, "model", Map.of("customerName", "Asha")));
     }
 
     @Test

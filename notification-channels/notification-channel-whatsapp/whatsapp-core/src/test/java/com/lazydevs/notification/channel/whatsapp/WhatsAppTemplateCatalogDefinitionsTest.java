@@ -117,6 +117,67 @@ class WhatsAppTemplateCatalogDefinitionsTest {
                 .containsExactly(Map.entry("customerName", ""), Map.entry("orderNumber", ""), Map.entry("token", ""));
     }
 
+    /** Meta's examples: more body examples than the binding has variables, and a URL suffix. */
+    private static final WhatsAppTemplateDefinition WITH_EXAMPLES = new WhatsAppTemplateDefinition("order_shipped",
+            "en", Status.APPROVED, Category.UTILITY, null, null,
+            new WhatsAppTemplateDefinition.Header(WhatsAppTemplateDefinition.HeaderFormat.TEXT, "Hi {{1}}",
+                    List.of("")),
+            "Hi {{1}}, {{2}} has set up {{3}}", List.of("Priya", "Arjun from Example Shop", "an interview"),
+            null, List.of(new WhatsAppTemplateDefinition.Button(WhatsAppTemplateDefinition.ButtonType.URL, "Open",
+                    "https://app.example/i/{{1}}", null, "abc123")),
+            Instant.parse("2026-12-06T10:15:30Z"));
+
+    @Test
+    void keyedSampleModelFillsTheBindingKeysWithTheProvidersExamplesByPosition() {
+        source.answer = WhatsAppTemplateLookup.found(WITH_EXAMPLES);
+        WhatsAppTemplateBinding binding = new WhatsAppTemplateBinding("order_shipped", "en", List.of("candidate"),
+                List.of("candidate", "recruiter"), List.of(new WhatsAppTemplateBinding.Button(0, "url", "token")));
+
+        Map<String, Object> model = catalog.sampleModel(TemplateKey.of("acme", "whatsapp", "order"),
+                WhatsAppTemplateCatalog.toJson(binding));
+
+        assertThat(model).as("the empty header example gives way to the body's; the third example has no key")
+                .containsExactly(Map.entry("candidate", "Priya"),
+                        Map.entry("recruiter", "Arjun from Example Shop"), Map.entry("token", "abc123"));
+        assertThat(source.calls).containsExactly("find acme order_shipped en");
+    }
+
+    @Test
+    void keyedSampleModelLeavesKeysWithoutAnExampleEmpty() {
+        source.answer = WhatsAppTemplateLookup.found(new WhatsAppTemplateDefinition("order_shipped", "en",
+                Status.APPROVED, Category.UTILITY, null, null, null, "Dear {{1}}, order {{2}} shipped",
+                List.of("Priya"), null, List.of(), Instant.parse("2026-12-06T10:15:30Z")));
+        TemplateKey key = TemplateKey.of("acme", "whatsapp", "order");
+
+        assertThat(catalog.sampleModel(key, ORDER_JSON)).containsExactly(Map.entry("customerName", "Priya"),
+                Map.entry("orderNumber", ""), Map.entry("trackingToken", ""));
+
+        source.answer = WhatsAppTemplateLookup.found(APPROVED);
+        assertThat(catalog.sampleModel(key, ORDER_JSON)).as("a template without examples")
+                .containsExactly(Map.entry("customerName", ""), Map.entry("orderNumber", ""),
+                        Map.entry("trackingToken", ""));
+    }
+
+    @Test
+    void keyedSampleModelWithoutADefinitionKeepsEmptyValues() {
+        TemplateKey key = TemplateKey.of("acme", "whatsapp", "order");
+        Map<String, Object> empty = catalog.sampleModel(ORDER_JSON);
+        assertThat(empty).containsExactly(Map.entry("customerName", ""), Map.entry("orderNumber", ""),
+                Map.entry("trackingToken", ""));
+
+        for (WhatsAppTemplateLookup lookup : List.of(WhatsAppTemplateLookup.notFound("no such template"),
+                WhatsAppTemplateLookup.unavailable("Meta answered HTTP 500"),
+                WhatsAppTemplateLookup.notConnected("not connected"))) {
+            source.answer = lookup;
+            assertThat(catalog.sampleModel(key, ORDER_JSON)).as(lookup.outcome().name()).isEqualTo(empty);
+        }
+        source.answer = null;
+        assertThat(catalog.sampleModel(key, ORDER_JSON)).isEqualTo(empty);
+        source.failure = new IllegalStateException("token=secret");
+        assertThat(catalog.sampleModel(key, ORDER_JSON)).isEqualTo(empty);
+        assertThat(catalog.sampleModel(key, "{ nope")).isEmpty();
+    }
+
     @Test
     void withoutASourceTheCatalogAddsNothing() {
         WhatsAppTemplateCatalog plain = new WhatsAppTemplateCatalog(
@@ -127,6 +188,7 @@ class WhatsAppTemplateCatalogDefinitionsTest {
         assertThat(plain.preview(key, ORDER_JSON, Map.of())).isEmpty();
         assertThat(plain.refresh(key, ORDER_JSON, Map.of())).isEmpty();
         assertThat(plain.sampleModel(ORDER_JSON)).isEmpty();
+        assertThat(plain.sampleModel(key, ORDER_JSON)).isEmpty();
     }
 
     @Test
@@ -174,6 +236,105 @@ class WhatsAppTemplateCatalogDefinitionsTest {
                     TemplateCheckResult refreshed = admin.refresh(key);
                     assertThat(refreshed.payload()).isInstanceOf(WhatsAppTemplatePreview.class);
                     assertThat(source.calls).contains("evict acme order_shipped en");
+                });
+    }
+
+    /** Caches what "Meta" answered until evicted, as the Meta source does. */
+    static final class CachingSource implements WhatsAppTemplateDefinitionSource {
+        volatile WhatsAppTemplateLookup atMeta;
+        volatile WhatsAppTemplateLookup cached;
+        final List<String> calls = new CopyOnWriteArrayList<>();
+
+        @Override
+        public WhatsAppTemplateLookup find(String tenantId, String name, String language) {
+            if (cached == null) {
+                calls.add("fetch");
+                cached = atMeta;
+            }
+            return cached;
+        }
+
+        @Override
+        public void evict(String tenantId, String name, String language) {
+            calls.add("evict");
+            cached = null;
+        }
+    }
+
+    private static WhatsAppTemplateDefinition invite(String candidate, String recruiter) {
+        return new WhatsAppTemplateDefinition("order_shipped", "en", Status.APPROVED, Category.UTILITY, null, null,
+                null, "Hi {{1}}, {{2}} has set up an interview", List.of(candidate, recruiter), null, List.of(),
+                Instant.parse("2026-12-06T10:15:30Z"));
+    }
+
+    @Test
+    void autoConfiguration_refreshShowsTheExamplesMetaHasNow_notTheCachedOnes() {
+        CachingSource caching = new CachingSource();
+        caching.atMeta = WhatsAppTemplateLookup.found(invite("Priya", "Arjun"));
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(NotificationCoreAutoConfiguration.class,
+                        NotificationCoreDefaultsAutoConfiguration.class,
+                        NotificationTemplateStoreAutoConfiguration.class, WhatsAppChannelAutoConfiguration.class))
+                .withBean(InMemoryTemplateStore.class, () -> new InMemoryTemplateStore(4096))
+                .withBean(WhatsAppTemplateDefinitionSource.class, () -> caching)
+                .withPropertyValues("notification.whatsapp.templates.default.invite.name=order_shipped",
+                        "notification.whatsapp.templates.default.invite.language=en",
+                        "notification.whatsapp.templates.default.invite.body[0]=candidate",
+                        "notification.whatsapp.templates.default.invite.body[1]=recruiter",
+                        "notification.template.legacy-helpers=false")
+                .run(context -> {
+                    TemplateAdminService admin = context.getBean(TemplateAdminService.class);
+                    TemplateKey key = TemplateKey.of("acme", "whatsapp", "invite");
+                    assertThat(admin.get(key).sampleModel()).containsEntry("candidate", "Priya");
+
+                    caching.atMeta = WhatsAppTemplateLookup.found(invite("Meena", "Ravi"));
+                    assertThat(admin.get(key).sampleModel()).as("still cached").containsEntry("candidate", "Priya");
+
+                    TemplateCheckResult refreshed = admin.refresh(key);
+                    assertThat(refreshed.payload()).isInstanceOfSatisfying(WhatsAppTemplatePreview.class, p -> {
+                        assertThat(p.body().rendered()).isEqualTo("Hi Meena, Ravi has set up an interview");
+                        assertThat(p.body().segments().get(1).sampleSource()).isEqualTo("meta-example");
+                    });
+                    assertThat(caching.calls).containsExactly("fetch", "evict", "fetch");
+                    assertThat(admin.get(key).sampleModel()).containsEntry("candidate", "Meena")
+                            .containsEntry("recruiter", "Ravi");
+                });
+    }
+
+    @Test
+    void autoConfiguration_theAdminServiceSeedsAndPreviewsTheProvidersExamples() {
+        source.answer = WhatsAppTemplateLookup.found(WITH_EXAMPLES);
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(NotificationCoreAutoConfiguration.class,
+                        NotificationCoreDefaultsAutoConfiguration.class,
+                        NotificationTemplateStoreAutoConfiguration.class, WhatsAppChannelAutoConfiguration.class))
+                .withBean(InMemoryTemplateStore.class, () -> new InMemoryTemplateStore(4096))
+                .withBean(WhatsAppTemplateDefinitionSource.class, () -> source)
+                .withPropertyValues("notification.whatsapp.templates.default.invite.name=order_shipped",
+                        "notification.whatsapp.templates.default.invite.language=en",
+                        "notification.whatsapp.templates.default.invite.body[0]=candidate",
+                        "notification.whatsapp.templates.default.invite.body[1]=recruiter",
+                        "notification.template.legacy-helpers=false")
+                .run(context -> {
+                    TemplateAdminService admin = context.getBean(TemplateAdminService.class);
+                    TemplateKey key = TemplateKey.of("acme", "whatsapp", "invite");
+
+                    TemplateDetail detail = admin.get(key);
+                    assertThat(detail.sampleModel()).containsExactly(Map.entry("candidate", "Priya"),
+                            Map.entry("recruiter", "Arjun from Example Shop"));
+
+                    TemplateCheckResult noModel = admin.preview(key, detail.inheritedContent(), Map.of());
+                    assertThat(noModel.payload()).isInstanceOfSatisfying(WhatsAppTemplatePreview.class, p -> {
+                        assertThat(p.body().rendered())
+                                .isEqualTo("Hi Priya, Arjun from Example Shop has set up {{3}}");
+                        assertThat(p.body().segments().get(1).sampleSource()).isEqualTo("meta-example");
+                    });
+
+                    TemplateCheckResult typed = admin.preview(key, detail.inheritedContent(),
+                            Map.of("candidate", "Asha", "recruiter", ""));
+                    assertThat(typed.payload()).isInstanceOfSatisfying(WhatsAppTemplatePreview.class,
+                            p -> assertThat(p.body().rendered())
+                                    .isEqualTo("Hi Asha, Arjun from Example Shop has set up {{3}}"));
                 });
     }
 }

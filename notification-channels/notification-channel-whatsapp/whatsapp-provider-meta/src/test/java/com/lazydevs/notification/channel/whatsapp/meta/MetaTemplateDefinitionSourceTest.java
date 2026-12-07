@@ -3,6 +3,8 @@ package com.lazydevs.notification.channel.whatsapp.meta;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import com.lazydevs.notification.channel.whatsapp.WhatsAppTemplateDefinition;
 import com.lazydevs.notification.channel.whatsapp.WhatsAppTemplateDefinition.ButtonType;
 import com.lazydevs.notification.channel.whatsapp.WhatsAppTemplateDefinition.Category;
@@ -25,6 +27,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -50,10 +53,12 @@ class MetaTemplateDefinitionSourceTest {
              "quality_score":{"score":"GREEN","date":1733480000},"rejected_reason":"NONE",
              "components":[
               {"type":"HEADER","format":"TEXT","text":"Hi {{1}}","example":{"header_text":["Asha"]}},
-              {"type":"BODY","text":"Dear {{1}}, order {{2}} has shipped."},
+              {"type":"BODY","text":"Dear {{1}}, order {{2}} has shipped.",
+               "example":{"body_text":[["Priya","Arjun from Example Shop"]]}},
               {"type":"FOOTER","text":"Reply STOP to opt out"},
               {"type":"BUTTONS","buttons":[
-                {"type":"URL","text":"Track","url":"https://shop.example/t/{{1}}"},
+                {"type":"URL","text":"Track","url":"https://shop.example/t/{{1}}",
+                 "example":["https://shop.example/t/ABC123"]},
                 {"type":"PHONE_NUMBER","text":"Call us","phone_number":"+15550100"},
                 {"type":"QUICK_REPLY","text":"Thanks"},
                 {"type":"COPY_CODE","text":"Copy code","example":["SAVE10"]},
@@ -119,11 +124,13 @@ class MetaTemplateDefinitionSourceTest {
         assertThat(definition.reason()).as("NONE is no reason").isNull();
         assertThat(definition.fetchedAt()).isEqualTo(NOW);
         assertThat(definition.header())
-                .isEqualTo(new WhatsAppTemplateDefinition.Header(HeaderFormat.TEXT, "Hi {{1}}"));
+                .isEqualTo(new WhatsAppTemplateDefinition.Header(HeaderFormat.TEXT, "Hi {{1}}", List.of("Asha")));
         assertThat(definition.body()).isEqualTo("Dear {{1}}, order {{2}} has shipped.");
+        assertThat(definition.bodyExamples()).containsExactly("Priya", "Arjun from Example Shop");
         assertThat(definition.footer()).isEqualTo("Reply STOP to opt out");
         assertThat(definition.buttons()).containsExactly(
-                new WhatsAppTemplateDefinition.Button(ButtonType.URL, "Track", "https://shop.example/t/{{1}}", null),
+                new WhatsAppTemplateDefinition.Button(ButtonType.URL, "Track", "https://shop.example/t/{{1}}", null,
+                        "ABC123"),
                 new WhatsAppTemplateDefinition.Button(ButtonType.PHONE_NUMBER, "Call us", null, "+15550100"),
                 new WhatsAppTemplateDefinition.Button(ButtonType.QUICK_REPLY, "Thanks", null, null),
                 new WhatsAppTemplateDefinition.Button(ButtonType.COPY_CODE, "Copy code", null, null),
@@ -136,6 +143,54 @@ class MetaTemplateDefinitionSourceTest {
             assertThat(URLDecoder.decode(request.query(), StandardCharsets.UTF_8)).isEqualTo(
                     "name=order_shipped&fields=name,language,status,category,components,quality_score,rejected_reason");
         });
+    }
+
+    @Test
+    void examples_absentOrInOtherShapesAreReadWithoutFailing() {
+        String template = """
+                {"name":"plain","language":"en","status":"APPROVED","category":"UTILITY","components":[
+                  {"type":"HEADER","format":"IMAGE","example":{"header_handle":["https://cdn.example/h.png"]}},
+                  {"type":"BODY","text":"Hi {{1}} and {{2}}","example":{"body_text":["Priya",7]}},
+                  {"type":"BUTTONS","buttons":[
+                    {"type":"URL","text":"Static","url":"https://shop.example/static"},
+                    {"type":"URL","text":"Bare","url":"https://shop.example/t/{{1}}"},
+                    {"type":"COPY_CODE","text":"Copy","example":["SAVE10"]}]}]}""";
+        stub.enqueue(StubResponse.of(200, page(template, null)));
+
+        WhatsAppTemplateDefinition definition = source().find("acme", "plain", "en").definition();
+
+        assertThat(definition.header().examples()).as("a media handle is no text example").isEmpty();
+        assertThat(definition.bodyExamples()).as("a flat list is read as the values").containsExactly("Priya", "7");
+        assertThat(definition.buttons()).extracting(WhatsAppTemplateDefinition.Button::example)
+                .containsExactly(null, null, null);
+
+        stub.enqueue(StubResponse.of(200, page(template("bare", "en", "APPROVED", ""), null)));
+        WhatsAppTemplateDefinition bare = source().find("acme", "bare", "en").definition();
+        assertThat(bare.bodyExamples()).isEmpty();
+        assertThat(bare.header()).isNull();
+    }
+
+    @Test
+    void urlSuffixExample_isTheExampleWithoutTheUrlsStaticText() {
+        ObjectMapper json = new ObjectMapper();
+        String url = "https://shop.example/t/{{1}}";
+        assertThat(MetaTemplateJson.urlSuffixExample(url, json.valueToTree(List.of("https://shop.example/t/ABC123"))))
+                .isEqualTo("ABC123");
+        assertThat(MetaTemplateJson.urlSuffixExample(url, json.valueToTree("https://shop.example/t/ABC123")))
+                .as("a single string").isEqualTo("ABC123");
+        assertThat(MetaTemplateJson.urlSuffixExample(url, json.valueToTree(List.of("ABC123"))))
+                .as("an example that is the suffix itself").isEqualTo("ABC123");
+        assertThat(MetaTemplateJson.urlSuffixExample("https://x.example/{{1}}?ref=wa",
+                json.valueToTree(List.of("https://x.example/p42?ref=wa")))).as("static text after the suffix")
+                .isEqualTo("p42");
+        assertThat(MetaTemplateJson.urlSuffixExample(url, json.valueToTree(List.of("https://shop.example/t/"))))
+                .as("nothing in place of the placeholder").isNull();
+        assertThat(MetaTemplateJson.urlSuffixExample("https://shop.example/static",
+                json.valueToTree(List.of("https://shop.example/static")))).as("no placeholder").isNull();
+        assertThat(MetaTemplateJson.urlSuffixExample(url, json.valueToTree(List.of()))).isNull();
+        assertThat(MetaTemplateJson.urlSuffixExample(url, MissingNode.getInstance())).isNull();
+        assertThat(MetaTemplateJson.urlSuffixExample(null, json.valueToTree(List.of("x")))).isNull();
+        assertThat(MetaTemplateJson.urlSuffixExample(url, null)).isNull();
     }
 
     @Test

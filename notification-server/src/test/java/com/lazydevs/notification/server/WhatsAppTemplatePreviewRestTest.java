@@ -45,7 +45,19 @@ class WhatsAppTemplatePreviewRestTest {
                 {"type":"FOOTER","text":"Example Shop"},
                 {"type":"BUTTONS","buttons":[{"type":"URL","text":"Track","url":"https://shop.example/t/{{1}}"}]}]}]}""";
 
+    /** The same template with the examples Meta stores on it. */
+    private static final String TEMPLATES_PAGE_WITH_EXAMPLES = """
+            {"data":[{"name":"order_shipped","language":"en","status":"APPROVED","category":"UTILITY",
+              "components":[
+                {"type":"HEADER","format":"TEXT","text":"Order {{1}}","example":{"header_text":["5531"]}},
+                {"type":"BODY","text":"Hi {{1}}, order {{2}} is on its way. {{3}}",
+                 "example":{"body_text":[["Priya","5531","Track it below."]]}},
+                {"type":"FOOTER","text":"Example Shop"},
+                {"type":"BUTTONS","buttons":[{"type":"URL","text":"Track","url":"https://shop.example/t/{{1}}",
+                  "example":["https://shop.example/t/XYZ789"]}]}]}]}""";
+
     private final List<String> metaCalls = new CopyOnWriteArrayList<>();
+    private volatile String templatesPage = TEMPLATES_PAGE;
     private final HttpServer meta = graphApi();
 
     @AfterEach
@@ -60,7 +72,7 @@ class WhatsAppTemplatePreviewRestTest {
                 try (exchange) {
                     metaCalls.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath() + " "
                             + exchange.getRequestHeaders().getFirst("Authorization"));
-                    byte[] body = TEMPLATES_PAGE.getBytes(StandardCharsets.UTF_8);
+                    byte[] body = templatesPage.getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().add("Content-Type", "application/json");
                     exchange.sendResponseHeaders(200, body.length);
                     try (OutputStream out = exchange.getResponseBody()) {
@@ -100,9 +112,12 @@ class WhatsAppTemplatePreviewRestTest {
     }
 
     private static String previewBody(String content) {
+        return previewBody(content, "{\"customerName\":\"Asha\",\"orderNumber\":\"1042\",\"trackingToken\":\"ABC123\"}");
+    }
+
+    private static String previewBody(String content, String model) {
         String escaped = content.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
-        return "{\"content\":\"" + escaped + "\",\"model\":{\"customerName\":\"Asha\",\"orderNumber\":\"1042\","
-                + "\"trackingToken\":\"ABC123\"}}";
+        return "{\"content\":\"" + escaped + "\",\"model\":" + model + "}";
     }
 
     @Test
@@ -165,6 +180,53 @@ class WhatsAppTemplatePreviewRestTest {
                     .andExpect(jsonPath("$.error").value("INVALID_REQUEST"));
             mvc.perform(post("/api/v1/admin/templates/whatsapp/nope/refresh"))
                     .andExpect(status().isNotFound());
+        });
+    }
+
+    @Test
+    void metasExamples_seedTheSampleModel_andFillAPreviewWithoutValues() {
+        templatesPage = TEMPLATES_PAGE_WITH_EXAMPLES;
+        runner().withPropertyValues("WHATSAPP_META_WABA_ID=" + WABA_ID).run(context -> {
+            assertThat(context).hasNotFailed();
+            MockMvc mvc = MockMvcBuilders.webAppContextSetup(context).build();
+            String base = "/api/v1/admin/templates/whatsapp/order-shipped";
+
+            String content = com.jayway.jsonpath.JsonPath.read(mvc.perform(get(base))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.sampleModel.orderNumber").value("5531"))
+                    .andExpect(jsonPath("$.sampleModel.customerName").value("Priya"))
+                    .andExpect(jsonPath("$.sampleModel.trackingToken").value("XYZ789"))
+                    .andReturn().getResponse().getContentAsString(), "$.builtInContent");
+
+            mvc.perform(post(base + "/preview").contentType(MediaType.APPLICATION_JSON)
+                            .content(previewBody(content, "{\"customerName\":\"Asha\"}")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.payload.header.rendered").value("Order 5531"))
+                    .andExpect(jsonPath("$.payload.body.rendered")
+                            .value("Hi Asha, order 5531 is on its way. {{3}}"))
+                    .andExpect(jsonPath("$.payload.body.segments[1].value").value("Asha"))
+                    .andExpect(jsonPath("$.payload.body.segments[1].example").value("Priya"))
+                    .andExpect(jsonPath("$.payload.body.segments[1].sampleSource").value("model"))
+                    .andExpect(jsonPath("$.payload.body.segments[3].value").value("5531"))
+                    .andExpect(jsonPath("$.payload.body.segments[3].sampleSource").value("meta-example"))
+                    .andExpect(jsonPath("$.payload.body.segments[5].text").value("{{3}}"))
+                    .andExpect(jsonPath("$.payload.body.segments[5].example").value("Track it below."))
+                    .andExpect(jsonPath("$.payload.body.segments[5].sampleSource").value(nullValue()))
+                    .andExpect(jsonPath("$.payload.buttons[0].resolvedUrl").value("https://shop.example/t/XYZ789"))
+                    .andExpect(jsonPath("$.payload.buttons[0].example").value("XYZ789"))
+                    .andExpect(jsonPath("$.payload.buttons[0].sampleSource").value("meta-example"))
+                    .andExpect(jsonPath("$.payload.variables.body.missing[0]").value("{{3}}"));
+            assertThat(metaCalls).as("the sample model and the preview share one cached lookup").hasSize(1);
+
+            // Meta's examples change; a refresh shows the new ones, never the cached sample model.
+            templatesPage = TEMPLATES_PAGE_WITH_EXAMPLES.replace("Priya", "Meena");
+            mvc.perform(post(base + "/refresh"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.payload.body.rendered").value("Hi Meena, order 5531 is on its way. {{3}}"))
+                    .andExpect(jsonPath("$.payload.body.segments[1].sampleSource").value("meta-example"));
+            assertThat(metaCalls).hasSize(2);
+            mvc.perform(get(base))
+                    .andExpect(jsonPath("$.sampleModel.customerName").value("Meena"));
         });
     }
 

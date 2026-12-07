@@ -62,7 +62,7 @@ class WhatsAppTemplatePreviewTest {
         assertThat(preview.header().rendered()).isEqualTo("Hi Asha");
         assertThat(preview.header().segments()).containsExactly(
                 new Segment("text", "Hi ", null, null, null, null),
-                new Segment("variable", "Asha", 1, "{{1}}", "customerName", "Asha"));
+                new Segment("variable", "Asha", 1, "{{1}}", "customerName", "Asha", null, "model"));
 
         assertThat(preview.body().format()).isNull();
         assertThat(preview.body().raw()).isEqualTo("Dear {{1}}, order {{2}} has shipped.");
@@ -70,7 +70,7 @@ class WhatsAppTemplatePreviewTest {
         assertThat(preview.body().segments()).extracting(Segment::type)
                 .containsExactly("text", "variable", "text", "variable", "text");
         assertThat(preview.body().segments().get(3))
-                .isEqualTo(new Segment("variable", "1042", 2, "{{2}}", "orderNumber", "1042"));
+                .isEqualTo(new Segment("variable", "1042", 2, "{{2}}", "orderNumber", "1042", null, "model"));
 
         assertThat(preview.footer().rendered()).isEqualTo("Reply STOP to opt out");
         assertThat(preview.footer().segments()).singleElement()
@@ -95,7 +95,7 @@ class WhatsAppTemplatePreviewTest {
         assertThat(track.value()).isEqualTo("ABC123");
         assertThat(track.urlSegments()).containsExactly(
                 new Segment("text", "https://shop.example/t/", null, null, null, null),
-                new Segment("variable", "ABC123", 1, "{{1}}", "trackingToken", "ABC123"));
+                new Segment("variable", "ABC123", 1, "{{1}}", "trackingToken", "ABC123", null, "model"));
 
         WhatsAppTemplatePreview.ButtonPreview call = preview.buttons().get(1);
         assertThat(call.type()).isEqualTo(ButtonType.PHONE_NUMBER);
@@ -203,6 +203,86 @@ class WhatsAppTemplatePreviewTest {
         assertThat(preview.variables().ok()).isFalse();
     }
 
+    /** The provider's examples: header {{1}}, body {{1}} and {{2}}, the URL suffix. */
+    private static final WhatsAppTemplateDefinition WITH_EXAMPLES = new WhatsAppTemplateDefinition("order_shipped",
+            "en", Status.APPROVED, Category.UTILITY, "GREEN", null,
+            new WhatsAppTemplateDefinition.Header(HeaderFormat.TEXT, "Hi {{1}}", List.of("Priya")),
+            "Dear {{1}}, order {{2}} has shipped.", List.of("Priya", "Arjun from Example Shop"),
+            "Reply STOP to opt out",
+            List.of(new WhatsAppTemplateDefinition.Button(ButtonType.URL, "Track", "https://shop.example/t/{{1}}",
+                    null, "XYZ789")),
+            FETCHED);
+
+    @Test
+    void withoutAModelTheProvidersExamplesFillThePlaceholders() {
+        for (Map<String, Object> model : List.<Map<String, Object>>of(Map.of(),
+                Map.of("customerName", "", "orderNumber", "", "trackingToken", ""))) {
+            WhatsAppTemplatePreview preview = WhatsAppTemplatePreview.of(ORDER,
+                    WhatsAppTemplateLookup.found(WITH_EXAMPLES), model);
+
+            assertThat(preview.header().rendered()).isEqualTo("Hi Priya");
+            assertThat(preview.body().rendered()).isEqualTo("Dear Priya, order Arjun from Example Shop has shipped.");
+            assertThat(preview.body().segments().get(1)).isEqualTo(new Segment("variable", "Priya", 1, "{{1}}",
+                    "customerName", "Priya", "Priya", WhatsAppTemplatePreview.SAMPLE_SOURCE_META_EXAMPLE));
+            WhatsAppTemplatePreview.ButtonPreview track = preview.buttons().getFirst();
+            assertThat(track.resolvedUrl()).isEqualTo("https://shop.example/t/XYZ789");
+            assertThat(track.value()).isEqualTo("XYZ789");
+            assertThat(track.example()).isEqualTo("XYZ789");
+            assertThat(track.sampleSource()).isEqualTo("meta-example");
+            assertThat(track.urlSegments().getLast()).isEqualTo(new Segment("variable", "XYZ789", 1, "{{1}}",
+                    "trackingToken", "XYZ789", "XYZ789", "meta-example"));
+            assertThat(preview.variables().ok()).as("examples do not change the variable check").isTrue();
+        }
+    }
+
+    @Test
+    void aModelValueWinsOverTheProvidersExample() {
+        WhatsAppTemplatePreview preview = WhatsAppTemplatePreview.of(ORDER,
+                WhatsAppTemplateLookup.found(WITH_EXAMPLES), MODEL);
+
+        assertThat(preview.body().rendered()).isEqualTo("Dear Asha, order 1042 has shipped.");
+        assertThat(preview.body().segments().get(1)).isEqualTo(new Segment("variable", "Asha", 1, "{{1}}",
+                "customerName", "Asha", "Priya", WhatsAppTemplatePreview.SAMPLE_SOURCE_MODEL));
+        WhatsAppTemplatePreview.ButtonPreview track = preview.buttons().getFirst();
+        assertThat(track.resolvedUrl()).isEqualTo("https://shop.example/t/ABC123");
+        assertThat(track.example()).isEqualTo("XYZ789");
+        assertThat(track.sampleSource()).isEqualTo("model");
+    }
+
+    @Test
+    void aPlaceholderWithoutABindingVariableStaysVisibleNextToItsExample() {
+        WhatsAppTemplateBinding one = new WhatsAppTemplateBinding("order_shipped", "en", List.of(),
+                List.of("customerName"), List.of());
+
+        WhatsAppTemplatePreview preview = WhatsAppTemplatePreview.of(one,
+                WhatsAppTemplateLookup.found(WITH_EXAMPLES), Map.of());
+
+        assertThat(preview.body().rendered()).isEqualTo("Dear Priya, order {{2}} has shipped.");
+        assertThat(preview.body().segments().get(3)).isEqualTo(new Segment("variable", "{{2}}", 2, "{{2}}", null,
+                null, "Arjun from Example Shop", null));
+        assertThat(preview.header().rendered()).as("the header has no binding variable").isEqualTo("Hi {{1}}");
+        WhatsAppTemplatePreview.ButtonPreview track = preview.buttons().getFirst();
+        assertThat(track.resolvedUrl()).isEqualTo("https://shop.example/t/{{1}}");
+        assertThat(track.value()).isNull();
+        assertThat(track.example()).isEqualTo("XYZ789");
+        assertThat(track.sampleSource()).isNull();
+        assertThat(preview.variables().body().missing()).containsExactly("{{2}}");
+    }
+
+    @Test
+    void moreBindingVariablesThanExamplesLeaveTheRestAsPlaceholders() {
+        WhatsAppTemplateDefinition oneExample = new WhatsAppTemplateDefinition("order_shipped", "en",
+                Status.APPROVED, Category.UTILITY, null, null, null, "Dear {{1}}, order {{2}} has shipped.",
+                List.of("Priya"), null, List.of(), FETCHED);
+
+        WhatsAppTemplatePreview preview = WhatsAppTemplatePreview.of(ORDER, WhatsAppTemplateLookup.found(oneExample),
+                null);
+
+        assertThat(preview.body().rendered()).isEqualTo("Dear Priya, order {{2}} has shipped.");
+        assertThat(preview.body().segments().get(3))
+                .isEqualTo(new Segment("variable", "{{2}}", 2, "{{2}}", "orderNumber", null));
+    }
+
     @Test
     void withoutADefinitionOnlyTheLookupIsReported() {
         for (WhatsAppTemplateLookup lookup : List.of(WhatsAppTemplateLookup.notFound("no such template"),
@@ -240,5 +320,11 @@ class WhatsAppTemplatePreviewTest {
         assertThat(defaults.status()).isEqualTo(Status.UNKNOWN);
         assertThat(defaults.category()).isEqualTo(Category.UNKNOWN);
         assertThat(defaults.buttons()).isEmpty();
+        assertThat(defaults.bodyExamples()).isEmpty();
+        assertThat(new WhatsAppTemplateDefinition.Header(HeaderFormat.TEXT, "Hi").examples()).isEmpty();
+        assertThat(new WhatsAppTemplateDefinition.Header(HeaderFormat.TEXT, "Hi {{1}}", null).examples()).isEmpty();
+        assertThat(new WhatsAppTemplateDefinition.Button(ButtonType.URL, "Open", "https://x.example/{{1}}", null)
+                .example()).isNull();
+        assertThat(new Segment("text", "x", null, null, null, null).sampleSource()).isNull();
     }
 }

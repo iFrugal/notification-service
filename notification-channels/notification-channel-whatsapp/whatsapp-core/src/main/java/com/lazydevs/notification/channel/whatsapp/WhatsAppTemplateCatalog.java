@@ -42,8 +42,8 @@ import java.util.Set;
  * <p>With a {@link WhatsAppTemplateDefinitionSource} (DD-45) a preview also returns a
  * {@link WhatsAppTemplatePreview} as its payload: the template as the provider approved it,
  * filled with the sample values, and a check of the binding's variables against its
- * placeholders; and the sample model of a binding without one lists its variable keys. Without
- * a source the catalog behaves as in 1.6.0.
+ * placeholders; and the sample model of a binding without one lists its variable keys, since
+ * 1.7.1 with the provider's example values. Without a source the catalog behaves as in 1.6.0.
  *
  * @since 1.6.0
  */
@@ -144,7 +144,30 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
         if (definitions == null) {
             return Map.of();
         }
-        return parseQuietly(content).map(WhatsAppTemplateCatalog::variableKeys).orElse(Map.of());
+        return parseQuietly(content).map(binding -> variableKeys(binding, null)).orElse(Map.of());
+    }
+
+    /**
+     * With a definition source: the binding's variable keys (header, body, then buttons), each with
+     * the provider's example value for its placeholder in the template approved for {@code key}'s
+     * tenant (header variable {@code i} takes header example {@code i}, body likewise, a {@code url}
+     * button variable the example of the URL's dynamic suffix), and an empty value where there is
+     * no example. When the template is not found or cannot be read the values are all empty, as
+     * {@link #sampleModel(String)} gives them. Empty without a source.
+     *
+     * @since 1.7.1
+     */
+    @Override
+    public Map<String, Object> sampleModel(TemplateKey key, String content) {
+        if (definitions == null) {
+            return Map.of();
+        }
+        Optional<WhatsAppTemplateBinding> binding = parseQuietly(content);
+        if (binding.isEmpty()) {
+            return Map.of();
+        }
+        WhatsAppTemplateLookup lookup = find(key, binding.get(), false);
+        return variableKeys(binding.get(), lookup.isFound() ? lookup.definition() : null);
     }
 
     private Optional<Object> lookup(TemplateKey key, String content, Map<String, Object> model, boolean refresh) {
@@ -155,9 +178,14 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
         if (binding.isEmpty()) {
             return Optional.empty();
         }
+        return Optional.of(WhatsAppTemplatePreview.of(binding.get(), find(key, binding.get(), refresh), model));
+    }
+
+    /** The definition lookup for {@code binding} in {@code key}'s tenant; never throws, never {@code null}. */
+    private WhatsAppTemplateLookup find(TemplateKey key, WhatsAppTemplateBinding binding, boolean refresh) {
         String tenant = key.tenantId();
-        String name = binding.get().name();
-        String language = binding.get().language();
+        String name = binding.name();
+        String language = binding.language();
         WhatsAppTemplateLookup lookup;
         try {
             lookup = refresh ? definitions.refresh(tenant, name, language) : definitions.find(tenant, name, language);
@@ -171,7 +199,7 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
         if (lookup == null) {
             lookup = WhatsAppTemplateLookup.unavailable("The template definition source returned nothing");
         }
-        return Optional.of(WhatsAppTemplatePreview.of(binding.get(), lookup, model));
+        return lookup;
     }
 
     private static Optional<WhatsAppTemplateBinding> parseQuietly(String content) {
@@ -185,12 +213,48 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
         }
     }
 
-    private static Map<String, Object> variableKeys(WhatsAppTemplateBinding binding) {
+    /**
+     * The binding's variable keys in order, each with the definition's example for its placeholder
+     * or {@code ""}; a key bound twice keeps the first non-empty example. Examples past the
+     * binding's variables are left out. Without a definition every value is {@code ""}.
+     */
+    private static Map<String, Object> variableKeys(WhatsAppTemplateBinding binding,
+                                                    WhatsAppTemplateDefinition definition) {
         Map<String, Object> model = new LinkedHashMap<>();
-        binding.header().forEach(variable -> model.putIfAbsent(variable, ""));
-        binding.body().forEach(variable -> model.putIfAbsent(variable, ""));
-        binding.buttons().forEach(button -> model.putIfAbsent(button.variable(), ""));
+        List<String> headerExamples = definition == null || definition.header() == null
+                ? List.of() : definition.header().examples();
+        List<String> bodyExamples = definition == null ? List.of() : definition.bodyExamples();
+        for (int i = 0; i < binding.header().size(); i++) {
+            put(model, binding.header().get(i), exampleAt(headerExamples, i));
+        }
+        for (int i = 0; i < binding.body().size(); i++) {
+            put(model, binding.body().get(i), exampleAt(bodyExamples, i));
+        }
+        for (WhatsAppTemplateBinding.Button button : binding.buttons()) {
+            put(model, button.variable(), definition == null ? null : urlExample(definition, button));
+        }
         return Collections.unmodifiableMap(model);
+    }
+
+    /** Adds {@code key} with {@code example} (or {@code ""}), replacing only an earlier empty value. */
+    private static void put(Map<String, Object> model, String key, String example) {
+        String value = example == null ? "" : example;
+        if (!(model.get(key) instanceof String current) || current.isEmpty()) {
+            model.put(key, value);
+        }
+    }
+
+    private static String exampleAt(List<String> examples, int i) {
+        return i < examples.size() ? examples.get(i) : null;
+    }
+
+    /** The URL suffix example of the button a {@code url} binding points at, as the preview fills it. */
+    private static String urlExample(WhatsAppTemplateDefinition definition, WhatsAppTemplateBinding.Button button) {
+        if (!"url".equals(button.subType()) || button.index() < 0 || button.index() >= definition.buttons().size()) {
+            return null;
+        }
+        WhatsAppTemplateDefinition.Button target = definition.buttons().get(button.index());
+        return target.type() == WhatsAppTemplateDefinition.ButtonType.URL ? target.example() : null;
     }
 
     /**
