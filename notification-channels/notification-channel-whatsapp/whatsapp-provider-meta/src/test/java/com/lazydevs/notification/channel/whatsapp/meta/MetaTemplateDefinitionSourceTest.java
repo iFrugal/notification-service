@@ -190,6 +190,7 @@ class MetaTemplateDefinitionSourceTest {
         assertThat(MetaTemplateJson.urlSuffixExample(url, json.valueToTree(List.of()))).isNull();
         assertThat(MetaTemplateJson.urlSuffixExample(url, MissingNode.getInstance())).isNull();
         assertThat(MetaTemplateJson.urlSuffixExample(null, json.valueToTree(List.of("x")))).isNull();
+        assertThat(MetaTemplateJson.urlSuffixExample(url, null)).isNull();
     }
 
     @Test

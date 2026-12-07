@@ -27,6 +27,8 @@ final class MetaTemplateJson {
      */
     static final String FIELDS = "name,language,status,category,components,quality_score,rejected_reason";
 
+    private static final String EXAMPLE = "example";
+
     /** The dynamic part of a URL button, {@code {{1}}}. */
     private static final Pattern URL_PLACEHOLDER = Pattern.compile("\\{\\{\\s*\\w+\\s*}}");
 
@@ -55,10 +57,10 @@ final class MetaTemplateJson {
             switch (type) {
                 case "HEADER" -> header = new WhatsAppTemplateDefinition.Header(
                         HeaderFormat.of(MetaJson.text(component, "format")), MetaJson.text(component, "text"),
-                        strings(component.path("example").path("header_text")));
+                        strings(component.path(EXAMPLE).path("header_text")));
                 case "BODY" -> {
                     body = MetaJson.text(component, "text");
-                    bodyExamples = bodyExamples(component.path("example").path("body_text"));
+                    bodyExamples = bodyExamples(component.path(EXAMPLE).path("body_text"));
                 }
                 case "FOOTER" -> footer = MetaJson.text(component, "text");
                 case "BUTTONS" -> component.path("buttons").forEach(button -> buttons.add(button(button)));
@@ -76,7 +78,9 @@ final class MetaTemplateJson {
     private static WhatsAppTemplateDefinition.Button button(JsonNode button) {
         ButtonType type = ButtonType.of(MetaJson.text(button, "type"));
         String url = MetaJson.text(button, "url");
-        String example = type == ButtonType.URL ? urlSuffixExample(url, button.path("example")) : null;
+        // MetaJson.text is null-safe; the example is read the same way.
+        JsonNode exampleNode = button == null ? null : button.get(EXAMPLE);
+        String example = type == ButtonType.URL ? urlSuffixExample(url, exampleNode) : null;
         return new WhatsAppTemplateDefinition.Button(type, MetaJson.text(button, "text"), url,
                 MetaJson.text(button, "phone_number"), example);
     }
@@ -90,7 +94,7 @@ final class MetaTemplateJson {
             return List.of();
         }
         JsonNode first = bodyText.get(0);
-        return first.isArray() ? strings(first) : strings(bodyText);
+        return strings(first.isArray() ? first : bodyText);
     }
 
     /** The text values of an array, in order; anything but an array is empty, a non-text element {@code null}. */
@@ -111,7 +115,8 @@ final class MetaTemplateJson {
      * the suffix itself. {@code null} when the URL has no placeholder or there is no example.
      */
     static String urlSuffixExample(String url, JsonNode example) {
-        String value = example.isArray() ? (example.isEmpty() ? null : textOf(example.get(0))) : textOf(example);
+        JsonNode first = example != null && example.isArray() ? example.get(0) : example;
+        String value = textOf(first);
         if (url == null || value == null || value.isEmpty()) {
             return null;
         }

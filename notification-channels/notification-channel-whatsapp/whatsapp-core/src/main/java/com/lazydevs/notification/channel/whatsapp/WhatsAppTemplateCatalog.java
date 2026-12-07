@@ -239,7 +239,7 @@ public class WhatsAppTemplateCatalog implements TemplateCatalog {
     /** Adds {@code key} with {@code example} (or {@code ""}), replacing only an earlier empty value. */
     private static void put(Map<String, Object> model, String key, String example) {
         String value = example == null ? "" : example;
-        if (!model.containsKey(key) || "".equals(model.get(key))) {
+        if (!(model.get(key) instanceof String current) || current.isEmpty()) {
             model.put(key, value);
         }
     }
