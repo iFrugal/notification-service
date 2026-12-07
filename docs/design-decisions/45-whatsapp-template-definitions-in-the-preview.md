@@ -218,7 +218,8 @@ Meta keeps example values on each approved template, submitted with it for revie
 
 - Hosts change nothing: with a definition source, `get` returns the examples as the sample model, and a preview without values shows them.
 - `get` of a WhatsApp binding without a stored sample model now waits on a definition lookup when the cache is cold; it is the lookup the preview makes next, so Meta is not called more often, but while Meta fails `get` and the preview each wait up to the provider timeout.
-- `refresh(key)` takes its sample model from `get` before it drops the cache, so after Meta changes a template's examples the refreshed preview shows the examples `get` read from the cache until the next `get`.
+- `refresh(key)` no longer seeds its sample model from the catalog: that seed would read the cached definition before the refresh drops it and show stale examples.
+  It uses the stored sample model or the `TemplateSampleProvider`'s, and the preview fills the rest from the definition it has just fetched again (`sampleSource` `meta-example`).
 - Record patterns over `WhatsAppTemplateDefinition`, `Header`, `Button`, `Segment` or `ButtonPreview` must name the new components; constructors and accessors are source compatible.
 
 ### Testing
@@ -226,5 +227,6 @@ Meta keeps example values on each approved template, submitted with it for revie
 - `MetaTemplateDefinitionSourceTest`: header, body and URL examples read from an approved template, examples in other shapes (a flat `body_text`, a media handle, a URL without placeholder, a copy-code example) and absent, the URL suffix derivation.
 - `WhatsAppTemplatePreviewTest`: examples filling a preview without values (absent and empty), a model value winning, a placeholder without a binding variable keeping `{{n}}` next to its example, fewer examples than variables.
 - `WhatsAppTemplateCatalogDefinitionsTest`: the keyed sample model by position with more examples than variables, keys without examples, empty values for `NOT_FOUND`, `UNAVAILABLE`, `NOT_CONNECTED`, a null answer and a throwing source, the admin service seeding and previewing examples end to end.
-- `TemplateAdminServiceCatalogPreviewTest`: the keyed sample model for the layer, below a stored one, and a failing catalog.
+- `TemplateAdminServiceCatalogPreviewTest`: the keyed sample model for the layer, below a stored one, a failing catalog, and refresh never reading the catalog seed while keeping a stored model.
+- `WhatsAppTemplateCatalogDefinitionsTest` and `WhatsAppTemplatePreviewRestTest`: examples changed at Meta between two lookups; refresh shows the new ones.
 - `WhatsAppTemplatePreviewRestTest`: the seeded sample model and `example` / `sampleSource` over REST with one Meta call.

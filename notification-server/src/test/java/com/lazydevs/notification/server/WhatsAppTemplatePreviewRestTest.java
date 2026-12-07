@@ -217,6 +217,16 @@ class WhatsAppTemplatePreviewRestTest {
                     .andExpect(jsonPath("$.payload.buttons[0].sampleSource").value("meta-example"))
                     .andExpect(jsonPath("$.payload.variables.body.missing[0]").value("{{3}}"));
             assertThat(metaCalls).as("the sample model and the preview share one cached lookup").hasSize(1);
+
+            // Meta's examples change; a refresh shows the new ones, never the cached sample model.
+            templatesPage = TEMPLATES_PAGE_WITH_EXAMPLES.replace("Priya", "Meena");
+            mvc.perform(post(base + "/refresh"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.payload.body.rendered").value("Hi Meena, order 5531 is on its way. {{3}}"))
+                    .andExpect(jsonPath("$.payload.body.segments[1].sampleSource").value("meta-example"));
+            assertThat(metaCalls).hasSize(2);
+            mvc.perform(get(base))
+                    .andExpect(jsonPath("$.sampleModel.customerName").value("Meena"));
         });
     }
 

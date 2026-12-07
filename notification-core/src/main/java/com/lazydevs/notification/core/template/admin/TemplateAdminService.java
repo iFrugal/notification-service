@@ -294,6 +294,14 @@ public class TemplateAdminService {
      * @throws TemplateStoreException {@code NOT_FOUND} when the template exists in no layer
      */
     public TemplateDetail get(TemplateKey key) {
+        return detail(key, true);
+    }
+
+    /**
+     * {@link #get}; with {@code catalogSeed} false the sample model is never seeded from the
+     * catalog, which may read a provider's cached definition.
+     */
+    private TemplateDetail detail(TemplateKey key, boolean catalogSeed) {
         Optional<TemplateVersion> published = store.findPublished(key);
         Optional<TemplateVersion> draft = store.findDraft(key);
         Optional<TemplateDocument> ownBuiltIn = builtInOf(key);
@@ -311,7 +319,9 @@ public class TemplateAdminService {
                 .or(() -> published.map(TemplateVersion::sampleModel))
                 .map(this::parseModel)
                 .or(() -> samples.sample(key))
-                .or(() -> catalogSample(key, draft.map(TemplateVersion::content).orElse(effective.content())))
+                .or(() -> catalogSeed
+                        ? catalogSample(key, draft.map(TemplateVersion::content).orElse(effective.content()))
+                        : Optional.empty())
                 .orElseGet(LinkedHashMap::new);
         return new TemplateDetail(key, contentTypeOf(key.channel()), isEditable(key.channel()),
                 effective.source(), effective.version(), ownBuiltIn.map(TemplateDocument::content).orElse(null),
@@ -422,6 +432,11 @@ public class TemplateAdminService {
      * draft's definition is fetched again too. Not a write: the store is not touched, so it is
      * allowed on read-only channels.
      *
+     * <p>The sample model is the stored one (draft, then published) or the
+     * {@link TemplateSampleProvider}'s, never the catalog's seed: that seed may come from the
+     * definition being refreshed, and reading it before the refresh would show the stale one. A
+     * catalog fills what the model leaves empty from the definition it has just fetched again.
+     *
      * @throws TemplateStoreException {@code INVALID_REQUEST} when the channel has no catalog,
      *                                {@code NOT_FOUND} when the template exists in no layer
      * @since 1.7.0
@@ -432,7 +447,8 @@ public class TemplateAdminService {
             throw new TemplateStoreException(Reason.INVALID_REQUEST, key,
                     "Templates of channel " + key.channel() + " have nothing to refresh");
         }
-        TemplateDetail detail = get(key);
+        // No catalog seed: it would read the cached definition before the refresh drops it (1.7.1).
+        TemplateDetail detail = detail(key, false);
         String effective = detail.published() != null ? detail.published().content() : detail.inheritedContent();
         String draft = detail.draft() == null ? null : detail.draft().content();
         Map<String, Object> model = modelOf(detail.sampleModel());

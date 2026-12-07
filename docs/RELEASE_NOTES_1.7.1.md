@@ -12,6 +12,8 @@ Nothing changes for applications without a WhatsApp template definition source, 
 - **Previews fill empty values from the examples.**
   A placeholder whose value in the preview model is absent or empty shows Meta's example; a non-empty value from the model wins.
   A placeholder without a binding variable still shows `{{n}}`, so the variable check stays visible.
+- **Refresh shows the examples Meta has now.**
+  `TemplateAdminService.refresh(key)` previews with the stored sample model (or the `TemplateSampleProvider`'s) and no longer seeds one from the catalog, which would have read the cached definition before the refresh dropped it.
 
 ## API additions and compatibility
 
