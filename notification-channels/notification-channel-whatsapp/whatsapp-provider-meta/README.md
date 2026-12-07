@@ -79,6 +79,7 @@ If it throws, the send fails with `CREDENTIALS_UNAVAILABLE` (`TRANSIENT`, nothin
 ## Approved templates in the template admin preview
 
 Since 1.7.0 the template admin's WhatsApp preview can show the template Meta approved behind a binding, filled with the sample values, with its approval state and a check of the binding's variables (DD-45).
+Since 1.7.1 the example values Meta stores on the template (body, text header and URL button suffix) seed the sample model and fill placeholders the sample model leaves empty.
 It needs a template store (`notification.template.store.type: memory | jdbc`) and the WhatsApp Business Account id:
 
 ```yaml

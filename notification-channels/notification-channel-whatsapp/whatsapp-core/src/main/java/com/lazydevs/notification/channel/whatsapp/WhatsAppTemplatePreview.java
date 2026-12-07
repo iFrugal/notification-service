@@ -55,7 +55,9 @@ public record WhatsAppTemplatePreview(
      * Preview a binding against the outcome of its definition lookup. Binding variable {@code i}
      * (from 0) of the header or the body fills placeholder {@code {{i+1}}} of that part, and the
      * variable of a binding button fills the dynamic suffix of the URL button at its index, as on
-     * the send path. Values are the model's entries for the binding's {@code templateData} keys.
+     * the send path. Values are the model's entries for the binding's {@code templateData} keys;
+     * where the model has no value or an empty one, the provider's example for the placeholder
+     * is shown instead (since 1.7.1).
      *
      * @param binding the binding
      * @param lookup  the outcome of looking up {@code binding}'s name and language
@@ -101,22 +103,45 @@ public record WhatsAppTemplatePreview(
      * A run of literal text or one placeholder. Concatenating the {@code text} of every segment
      * gives the rendered text.
      *
-     * @param type        {@value #TYPE_TEXT} or {@value #TYPE_VARIABLE}
-     * @param text        the literal text, or for a variable its value, or its placeholder when it has no value
-     * @param index       the placeholder's position, 1 for {@code {{1}}}; {@code null} for text and
-     *                    for a named placeholder
-     * @param placeholder the placeholder as written, for example {@code {{1}}}; {@code null} for text
-     * @param key         the binding's {@code templateData} key for the placeholder; {@code null} for
-     *                    text and when the binding has no variable for it
-     * @param value       the sample value; {@code null} for text and when the model has none
+     * <p>The value of a placeholder with a binding variable is the model's value for its key when
+     * that is not empty, otherwise the provider's example for the placeholder ({@code sampleSource}
+     * {@value WhatsAppTemplatePreview#SAMPLE_SOURCE_MODEL} or {@value WhatsAppTemplatePreview#SAMPLE_SOURCE_META_EXAMPLE}). A placeholder without
+     * a binding variable shows as written even when the provider has an example for it, so the
+     * missing variable stays visible.
+     *
+     * @param type         {@value #TYPE_TEXT} or {@value #TYPE_VARIABLE}
+     * @param text         the literal text, or for a variable its value, or its placeholder when it has no value
+     * @param index        the placeholder's position, 1 for {@code {{1}}}; {@code null} for text and
+     *                     for a named placeholder
+     * @param placeholder  the placeholder as written, for example {@code {{1}}}; {@code null} for text
+     * @param key          the binding's {@code templateData} key for the placeholder; {@code null} for
+     *                     text and when the binding has no variable for it
+     * @param value        the sample value; {@code null} for text and when neither the model nor the
+     *                     provider's example gives one
+     * @param example      the provider's example value for the placeholder, shown or not; {@code null}
+     *                     for text and when the provider has none (since 1.7.1)
+     * @param sampleSource where {@code value} came from: {@value WhatsAppTemplatePreview#SAMPLE_SOURCE_MODEL},
+     *                     {@value WhatsAppTemplatePreview#SAMPLE_SOURCE_META_EXAMPLE}, or {@code null} for text and when the
+     *                     placeholder shows as written (since 1.7.1)
      */
-    public record Segment(String type, String text, Integer index, String placeholder, String key, String value) {
+    public record Segment(String type, String text, Integer index, String placeholder, String key, String value,
+                          String example, String sampleSource) {
 
         /** Segment type of literal text. */
         public static final String TYPE_TEXT = "text";
         /** Segment type of a placeholder. */
         public static final String TYPE_VARIABLE = "variable";
+
+        /** A segment without example and sample source, as in 1.7.0. */
+        public Segment(String type, String text, Integer index, String placeholder, String key, String value) {
+            this(type, text, index, placeholder, key, value, null, null);
+        }
     }
+
+    /** {@code sampleSource} of a value taken from the sample model the preview was given. */
+    public static final String SAMPLE_SOURCE_MODEL = "model";
+    /** {@code sampleSource} of a value taken from the provider's example, the model having none. */
+    public static final String SAMPLE_SOURCE_META_EXAMPLE = "meta-example";
 
     /**
      * One button.
@@ -129,16 +154,29 @@ public record WhatsAppTemplatePreview(
      * @param resolvedUrl the URL with the sample value for the suffix; the approved URL when there is
      *                    no suffix or no value; {@code null} for other types
      * @param phoneNumber the number of a phone button, {@code null} for other types
-     * @param variable    the binding's {@code templateData} key for this button, {@code null} when none
-     * @param value       the sample value of {@code variable}, {@code null} when none
-     * @param urlSegments {@code resolvedUrl} cut into text and variables; empty for other types
+     * @param variable     the binding's {@code templateData} key for this button, {@code null} when none
+     * @param value        the sample value of {@code variable}: the model's when not empty, otherwise
+     *                     the provider's example for a URL suffix; {@code null} when none
+     * @param urlSegments  {@code resolvedUrl} cut into text and variables; empty for other types
+     * @param example      the provider's example for the URL's dynamic suffix (the suffix only);
+     *                     {@code null} when none and for other types (since 1.7.1)
+     * @param sampleSource where {@code value} came from: {@link WhatsAppTemplatePreview#SAMPLE_SOURCE_MODEL},
+     *                     {@link WhatsAppTemplatePreview#SAMPLE_SOURCE_META_EXAMPLE}, or {@code null} when there is no value
+     *                     (since 1.7.1)
      */
     public record ButtonPreview(int index, ButtonType type, String text, String url, String resolvedUrl,
-                                String phoneNumber, String variable, String value, List<Segment> urlSegments) {
+                                String phoneNumber, String variable, String value, List<Segment> urlSegments,
+                                String example, String sampleSource) {
 
         /** Copies the segments. */
         public ButtonPreview {
             urlSegments = urlSegments == null ? List.of() : List.copyOf(urlSegments);
+        }
+
+        /** A button preview without example and sample source, as in 1.7.0. */
+        public ButtonPreview(int index, ButtonType type, String text, String url, String resolvedUrl,
+                             String phoneNumber, String variable, String value, List<Segment> urlSegments) {
+            this(index, type, text, url, resolvedUrl, phoneNumber, variable, value, urlSegments, null, null);
         }
     }
 

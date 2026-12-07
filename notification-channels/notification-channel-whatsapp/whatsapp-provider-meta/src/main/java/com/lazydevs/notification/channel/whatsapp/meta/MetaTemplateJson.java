@@ -12,6 +12,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Maps a Graph API message template object onto a {@link WhatsAppTemplateDefinition} (DD-45).
@@ -19,8 +21,14 @@ import java.util.Objects;
  */
 final class MetaTemplateJson {
 
-    /** The fields requested; all are documented on the message template object. */
+    /**
+     * The fields requested; all are documented on the message template object. {@code components}
+     * brings each component's {@code example} with it, so the examples need no field of their own.
+     */
     static final String FIELDS = "name,language,status,category,components,quality_score,rejected_reason";
+
+    /** The dynamic part of a URL button, {@code {{1}}}. */
+    private static final Pattern URL_PLACEHOLDER = Pattern.compile("\\{\\{\\s*\\w+\\s*}}");
 
     private MetaTemplateJson() {
     }
@@ -39,19 +47,21 @@ final class MetaTemplateJson {
         String quality = qualityRating(node.get("quality_score"));
         WhatsAppTemplateDefinition.Header header = null;
         String body = null;
+        List<String> bodyExamples = List.of();
         String footer = null;
         List<WhatsAppTemplateDefinition.Button> buttons = new ArrayList<>();
         for (JsonNode component : node.path("components")) {
             String type = upper(MetaJson.text(component, "type"));
             switch (type) {
                 case "HEADER" -> header = new WhatsAppTemplateDefinition.Header(
-                        HeaderFormat.of(MetaJson.text(component, "format")), MetaJson.text(component, "text"));
-                case "BODY" -> body = MetaJson.text(component, "text");
+                        HeaderFormat.of(MetaJson.text(component, "format")), MetaJson.text(component, "text"),
+                        strings(component.path("example").path("header_text")));
+                case "BODY" -> {
+                    body = MetaJson.text(component, "text");
+                    bodyExamples = bodyExamples(component.path("example").path("body_text"));
+                }
                 case "FOOTER" -> footer = MetaJson.text(component, "text");
-                case "BUTTONS" -> component.path("buttons").forEach(button -> buttons.add(
-                        new WhatsAppTemplateDefinition.Button(ButtonType.of(MetaJson.text(button, "type")),
-                                MetaJson.text(button, "text"), MetaJson.text(button, "url"),
-                                MetaJson.text(button, "phone_number"))));
+                case "BUTTONS" -> component.path("buttons").forEach(button -> buttons.add(button(button)));
                 default -> {
                     // Other components (carousel, limited-time offer) are not previewed.
                 }
@@ -59,8 +69,70 @@ final class MetaTemplateJson {
         }
         return new WhatsAppTemplateDefinition(MetaJson.text(node, "name"), MetaJson.text(node, "language"), status,
                 Category.of(MetaJson.text(node, "category")), quality,
-                reason(status, MetaJson.text(node, "rejected_reason"), quality), header, body, footer, buttons,
-                fetchedAt);
+                reason(status, MetaJson.text(node, "rejected_reason"), quality), header, body, bodyExamples, footer,
+                buttons, fetchedAt);
+    }
+
+    private static WhatsAppTemplateDefinition.Button button(JsonNode button) {
+        ButtonType type = ButtonType.of(MetaJson.text(button, "type"));
+        String url = MetaJson.text(button, "url");
+        String example = type == ButtonType.URL ? urlSuffixExample(url, button.path("example")) : null;
+        return new WhatsAppTemplateDefinition.Button(type, MetaJson.text(button, "text"), url,
+                MetaJson.text(button, "phone_number"), example);
+    }
+
+    /**
+     * {@code example.body_text} is a list holding one list of values in placeholder order
+     * ({@code [["Priya","Arjun"]]}); a flat list of values is read as that inner list.
+     */
+    private static List<String> bodyExamples(JsonNode bodyText) {
+        if (!bodyText.isArray() || bodyText.isEmpty()) {
+            return List.of();
+        }
+        JsonNode first = bodyText.get(0);
+        return first.isArray() ? strings(first) : strings(bodyText);
+    }
+
+    /** The text values of an array, in order; anything but an array is empty, a non-text element {@code null}. */
+    private static List<String> strings(JsonNode array) {
+        if (!array.isArray()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        array.forEach(value -> values.add(value.isValueNode() && !value.isNull() ? value.asText() : null));
+        return values;
+    }
+
+    /**
+     * The example of a URL button's dynamic suffix. Meta stores the whole example URL
+     * ({@code ["https://shop.example/t/ABC123"]} for {@code https://shop.example/t/{{1}}}), so the
+     * suffix is what the example has in place of the placeholder: the example without the URL's
+     * static text before and after it. An example that does not start with that text is taken as
+     * the suffix itself. {@code null} when the URL has no placeholder or there is no example.
+     */
+    static String urlSuffixExample(String url, JsonNode example) {
+        String value = example.isArray() ? (example.isEmpty() ? null : textOf(example.get(0))) : textOf(example);
+        if (url == null || value == null || value.isEmpty()) {
+            return null;
+        }
+        Matcher placeholder = URL_PLACEHOLDER.matcher(url);
+        if (!placeholder.find()) {
+            return null;
+        }
+        String prefix = url.substring(0, placeholder.start());
+        String rest = url.substring(placeholder.end());
+        if (!value.startsWith(prefix)) {
+            return value;
+        }
+        String suffix = value.substring(prefix.length());
+        if (!rest.isEmpty() && suffix.endsWith(rest) && suffix.length() > rest.length()) {
+            suffix = suffix.substring(0, suffix.length() - rest.length());
+        }
+        return suffix.isEmpty() ? null : suffix;
+    }
+
+    private static String textOf(JsonNode node) {
+        return node != null && node.isValueNode() && !node.isNull() ? node.asText() : null;
     }
 
     /** {@code quality_score} is an object with a {@code score}; older answers give the text itself. */

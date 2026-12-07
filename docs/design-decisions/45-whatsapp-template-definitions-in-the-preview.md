@@ -151,6 +151,7 @@ The standalone server reads the WABA id from `WHATSAPP_META_WABA_ID`.
   `waba-id` already exists in the same place with the same meaning; a second name for it would invite configurations that disagree.
 - **Fetching definitions in `get`.**
   `get` is called for every row an editor opens and would wait on Meta; the preview is where the wording is needed, and `get` only gains the sample model keys.
+  Revised in 1.7.1 (see the addendum): to seed the sample model with Meta's examples, `get` makes the same cached lookup the preview makes, and only when nothing else provides a sample model.
 - **Listing all templates of the account.**
   An admin needs the template behind one binding; a list adds paging over hundreds of templates for no current use, and the SPI can grow a default `list` method later.
 - **Following Meta's `next` link.**
@@ -179,3 +180,51 @@ The standalone server reads the WABA id from `WHATSAPP_META_WABA_ID`.
 - `TemplateAdminServiceCatalogPreviewTest`: payload on preview only, never on validate or invalid JSON, a failing catalog, refresh of effective and draft content, refusals, the seeded sample model, a 1.6.0 catalog unchanged.
 - `TemplateAdminControllerTest`: the refresh endpoint (200, 404, 400).
 - `WhatsAppTemplatePreviewRestTest` (standalone server, loopback Graph API): the preview JSON over REST, refresh, and the 1.6.0 preview without `WHATSAPP_META_WABA_ID`.
+
+## Addendum (1.7.1): Meta's example values as sample values
+
+### Context
+
+The seeded sample model held the binding's keys with empty values, so in a sample-values view every placeholder showed as `{{n}}` until an editor typed something.
+Meta keeps example values on each approved template, submitted with it for review, and returns them inside `components`:
+`example.header_text` on a text header (a list, one value per placeholder), `example.body_text` on the body (a list holding one list of values in placeholder order), and `example` on a URL button (a list with one full example URL).
+
+### Decision
+
+- **No new Graph field.**
+  `components` already returns each component with its `example`; the requested `fields` stay as they are, since Graph refuses a call that names an unknown field.
+- **The definition keeps the examples.**
+  `WhatsAppTemplateDefinition` gains `bodyExamples` (after `body`), `Header` gains `examples`, and `Button` gains `example`, the URL suffix only: the example URL without the static text before (and after) `{{1}}`, or the example as it is when it does not start with that text.
+  The 1.7.0 canonical constructors stay as overloads that pass no examples.
+  Named body examples (`body_text_named_params`) and media header handles are not read: a binding is positional, and a media header has no text to fill.
+- **The sample model.**
+  `TemplateCatalog` gains `default Map<String, Object> sampleModel(TemplateKey key, String content)`, which returns `sampleModel(content)`; `TemplateAdminService.get` now calls this one, so a catalog can answer per tenant.
+  `WhatsAppTemplateCatalog` looks the binding up for the key's tenant (through the same cache as the preview) and maps the keys to the examples by position: header variable `i` to header example `i`, body variable `i` to body example `i`, a `url` binding button's variable to the example suffix of the URL button at its index.
+  A key with no example, and every key when the lookup is not `FOUND` or fails, keeps the empty value; a key bound twice takes its first non-empty example; examples past the binding's variables are left out.
+  Precedence in `get` is unchanged around it: the draft's or the published sample model, then the `TemplateSampleProvider`, then the catalog.
+- **The preview.**
+  A placeholder with a binding variable shows the model's value when it is not empty, otherwise Meta's example for that placeholder, otherwise `{{n}}`.
+  A placeholder without a binding variable keeps showing `{{n}}`, so the variable check stays visible, even when Meta has an example for it.
+  Every variable segment and every button gains `example` (Meta's example, shown or not) and `sampleSource`: `model` when the value came from the model the preview was given, `meta-example` when it came from Meta's example, `null` when nothing was shown.
+  The preview cannot tell a stored sample model from one a caller typed, since the admin UI sends back what `get` returned; a UI that wants to mark untouched examples compares `value` with `example`.
+  The existing fields keep their meaning; `value` of a segment or button filled from an example is that example.
+
+```json
+{ "type": "variable", "text": "Priya", "index": 1, "placeholder": "{{1}}", "key": "candidateName",
+  "value": "Priya", "example": "Priya", "sampleSource": "meta-example" }
+```
+
+### Consequences
+
+- Hosts change nothing: with a definition source, `get` returns the examples as the sample model, and a preview without values shows them.
+- `get` of a WhatsApp binding without a stored sample model now waits on a definition lookup when the cache is cold; it is the lookup the preview makes next, so Meta is not called more often, but while Meta fails `get` and the preview each wait up to the provider timeout.
+- `refresh(key)` takes its sample model from `get` before it drops the cache, so after Meta changes a template's examples the refreshed preview shows the examples `get` read from the cache until the next `get`.
+- Record patterns over `WhatsAppTemplateDefinition`, `Header`, `Button`, `Segment` or `ButtonPreview` must name the new components; constructors and accessors are source compatible.
+
+### Testing
+
+- `MetaTemplateDefinitionSourceTest`: header, body and URL examples read from an approved template, examples in other shapes (a flat `body_text`, a media handle, a URL without placeholder, a copy-code example) and absent, the URL suffix derivation.
+- `WhatsAppTemplatePreviewTest`: examples filling a preview without values (absent and empty), a model value winning, a placeholder without a binding variable keeping `{{n}}` next to its example, fewer examples than variables.
+- `WhatsAppTemplateCatalogDefinitionsTest`: the keyed sample model by position with more examples than variables, keys without examples, empty values for `NOT_FOUND`, `UNAVAILABLE`, `NOT_CONNECTED`, a null answer and a throwing source, the admin service seeding and previewing examples end to end.
+- `TemplateAdminServiceCatalogPreviewTest`: the keyed sample model for the layer, below a stored one, and a failing catalog.
+- `WhatsAppTemplatePreviewRestTest`: the seeded sample model and `example` / `sampleSource` over REST with one Meta call.

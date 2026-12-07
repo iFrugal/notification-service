@@ -18,6 +18,9 @@ import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static com.lazydevs.notification.channel.whatsapp.WhatsAppTemplatePreview.SAMPLE_SOURCE_META_EXAMPLE;
+import static com.lazydevs.notification.channel.whatsapp.WhatsAppTemplatePreview.SAMPLE_SOURCE_MODEL;
+
 /**
  * Builds a {@link WhatsAppTemplatePreview}: binding variable {@code i} (from 0) fills
  * placeholder {@code {{i+1}}} of its part, as the send path does.
@@ -44,8 +47,10 @@ final class WhatsAppPreviewBuilder {
         }
         WhatsAppTemplateDefinition definition = lookup.definition();
         Part header = header(definition.header(), binding.header(), values);
-        Part body = definition.body() == null ? null : part(null, definition.body(), binding.body(), values);
-        Part footer = definition.footer() == null ? null : part(null, definition.footer(), List.of(), values);
+        Part body = definition.body() == null ? null
+                : part(null, definition.body(), binding.body(), definition.bodyExamples(), values);
+        Part footer = definition.footer() == null ? null
+                : part(null, definition.footer(), List.of(), List.of(), values);
         List<ButtonPreview> buttons = new ArrayList<>();
         for (int i = 0; i < definition.buttons().size(); i++) {
             buttons.add(button(i, definition.buttons().get(i), binding, values));
@@ -69,18 +74,22 @@ final class WhatsAppPreviewBuilder {
         if (header.format() != HeaderFormat.TEXT || header.text() == null) {
             return new Part(header.format().name(), null, null, List.of());
         }
-        return part(header.format().name(), header.text(), variables, values);
+        return part(header.format().name(), header.text(), variables, header.examples(), values);
     }
 
-    private static Part part(String format, String raw, List<String> variables, Map<String, ?> values) {
-        List<Segment> segments = segments(raw, variables, values);
+    private static Part part(String format, String raw, List<String> variables, List<String> examples,
+                             Map<String, ?> values) {
+        List<Segment> segments = segments(raw, variables, examples, values);
         StringBuilder rendered = new StringBuilder();
         segments.forEach(segment -> rendered.append(segment.text()));
         return new Part(format, raw, rendered.toString(), segments);
     }
 
-    /** {@code raw} cut into text and placeholders; placeholder {@code {{n}}} takes {@code variables[n-1]}. */
-    static List<Segment> segments(String raw, List<String> variables, Map<String, ?> values) {
+    /**
+     * {@code raw} cut into text and placeholders; placeholder {@code {{n}}} takes {@code variables[n-1]},
+     * and {@code examples[n-1]} when the model has no value for it.
+     */
+    static List<Segment> segments(String raw, List<String> variables, List<String> examples, Map<String, ?> values) {
         List<Segment> segments = new ArrayList<>();
         Matcher matcher = PLACEHOLDER.matcher(raw);
         int at = 0;
@@ -90,7 +99,7 @@ final class WhatsAppPreviewBuilder {
             }
             Integer index = position(matcher.group(1));
             String key = index != null && index >= 1 && index <= variables.size() ? variables.get(index - 1) : null;
-            segments.add(variable(matcher.group(), index, key, values));
+            segments.add(variable(matcher.group(), index, key, at(examples, index), values));
             at = matcher.end();
         }
         if (at < raw.length()) {
@@ -106,17 +115,25 @@ final class WhatsAppPreviewBuilder {
         String variable = bindingButtons(binding, index).stream()
                 .filter(b -> !url || URL_SUB_TYPE.equals(b.subType()))
                 .findFirst().map(WhatsAppTemplateBinding.Button::variable).orElse(null);
-        String value = variable == null ? null : value(values, variable);
+        String modelValue = variable == null ? null : value(values, variable);
         if (!url) {
             return new ButtonPreview(index, button.type(), button.text(), null, null, button.phoneNumber(),
-                    variable, value, List.of());
+                    variable, modelValue, List.of(), null, isEmpty(modelValue) ? null : SAMPLE_SOURCE_MODEL);
         }
         // A URL button has at most one dynamic suffix, {{1}}, filled by the button's variable.
-        List<Segment> urlSegments = segments(button.url(), variable == null ? List.of() : List.of(variable), values);
+        String example = isEmpty(button.example()) ? null : button.example();
+        List<Segment> urlSegments = segments(button.url(), variable == null ? List.of() : List.of(variable),
+                example == null ? List.of() : List.of(example), values);
         StringBuilder resolved = new StringBuilder();
         urlSegments.forEach(segment -> resolved.append(segment.text()));
+        String value = modelValue;
+        String source = isEmpty(modelValue) ? null : SAMPLE_SOURCE_MODEL;
+        if (source == null && variable != null && example != null) {
+            value = example;
+            source = SAMPLE_SOURCE_META_EXAMPLE;
+        }
         return new ButtonPreview(index, button.type(), button.text(), button.url(), resolved.toString(), null,
-                variable, value, urlSegments);
+                variable, value, urlSegments, example, source);
     }
 
     private static List<VariableCheck> buttonChecks(WhatsAppTemplateDefinition definition,
@@ -203,10 +220,33 @@ final class WhatsAppPreviewBuilder {
         return new Segment(Segment.TYPE_TEXT, text, null, null, null, null);
     }
 
-    private static Segment variable(String placeholder, Integer index, String key, Map<String, ?> values) {
+    /**
+     * A placeholder: the model's value for {@code key} when not empty, else the provider's example,
+     * else the placeholder as written. Without a key the placeholder is always shown as written,
+     * so a missing binding variable stays visible.
+     */
+    private static Segment variable(String placeholder, Integer index, String key, String example,
+                                    Map<String, ?> values) {
         String value = key == null ? null : value(values, key);
-        String shown = value == null || value.isEmpty() ? placeholder : value;
-        return new Segment(Segment.TYPE_VARIABLE, shown, index, placeholder, key, value);
+        String shownExample = isEmpty(example) ? null : example;
+        if (!isEmpty(value)) {
+            return new Segment(Segment.TYPE_VARIABLE, value, index, placeholder, key, value, shownExample,
+                    SAMPLE_SOURCE_MODEL);
+        }
+        if (key != null && shownExample != null) {
+            return new Segment(Segment.TYPE_VARIABLE, shownExample, index, placeholder, key, shownExample,
+                    shownExample, SAMPLE_SOURCE_META_EXAMPLE);
+        }
+        return new Segment(Segment.TYPE_VARIABLE, placeholder, index, placeholder, key, value, shownExample, null);
+    }
+
+    /** {@code examples[index-1]}, {@code null} for a named placeholder or a position without one. */
+    private static String at(List<String> examples, Integer index) {
+        return index == null || index < 1 || index > examples.size() ? null : examples.get(index - 1);
+    }
+
+    private static boolean isEmpty(String value) {
+        return value == null || value.isEmpty();
     }
 
     private static String value(Map<String, ?> values, String key) {

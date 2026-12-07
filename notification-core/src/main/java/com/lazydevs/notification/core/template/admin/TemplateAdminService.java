@@ -325,7 +325,7 @@ public class TemplateAdminService {
             return Optional.empty();
         }
         try {
-            Map<String, Object> model = catalog.sampleModel(content);
+            Map<String, Object> model = catalog.sampleModel(key, content);
             return model == null || model.isEmpty() ? Optional.empty() : Optional.of(new LinkedHashMap<>(model));
         } catch (RuntimeException e) {
             log.warn("Template catalog {} failed to seed a sample model: {}", catalog.channel(),

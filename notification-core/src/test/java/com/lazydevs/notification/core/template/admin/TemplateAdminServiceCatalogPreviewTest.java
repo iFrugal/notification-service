@@ -200,6 +200,58 @@ class TemplateAdminServiceCatalogPreviewTest {
         assertThat(withSamples.get(DEFAULT_ORDER).sampleModel()).isEqualTo(Map.of("customerName", "Asha"));
     }
 
+    /** A 1.7.1 catalog whose sample model depends on the layer, as one filled with provider examples. */
+    static final class KeyedSampleCatalog implements TemplateCatalog {
+        final List<TemplateKey> keys = new CopyOnWriteArrayList<>();
+        volatile boolean fail;
+
+        @Override
+        public String channel() {
+            return "whatsapp";
+        }
+
+        @Override
+        public Set<String> tenants() {
+            return Set.of();
+        }
+
+        @Override
+        public Map<String, String> templates(String tenantId) {
+            return tenantId == null ? Map.of("ORDER", ORDER) : Map.of();
+        }
+
+        @Override
+        public Map<String, Object> sampleModel(String content) {
+            return Map.of("customerName", "");
+        }
+
+        @Override
+        public Map<String, Object> sampleModel(TemplateKey key, String content) {
+            keys.add(key);
+            if (fail) {
+                throw new IllegalStateException("boom");
+            }
+            return Map.of("customerName", "Priya");
+        }
+    }
+
+    @Test
+    void getSeedsTheKeyedSampleModelForTheLayer_belowAStoredOne() {
+        KeyedSampleCatalog keyed = new KeyedSampleCatalog();
+        TemplateAdminService service = service(keyed);
+
+        assertThat(service.get(ACME_ORDER).sampleModel()).isEqualTo(Map.of("customerName", "Priya"));
+        assertThat(keyed.keys).containsExactly(ACME_ORDER);
+
+        store.saveDraft(ACME_ORDER, TemplateVersion.JSON, ORDER, "{\"customerName\":\"Asha\"}", 0, "ann", null);
+        assertThat(service.get(ACME_ORDER).sampleModel()).as("a stored sample model wins")
+                .isEqualTo(Map.of("customerName", "Asha"));
+        assertThat(keyed.keys).hasSize(1);
+
+        keyed.fail = true;
+        assertThat(service.get(DEFAULT_ORDER).sampleModel()).as("a failing catalog seeds nothing").isEmpty();
+    }
+
     @Test
     void aCatalogWithoutTheNewMethodsBehavesAsIn160() {
         TemplateAdminService service = service(new PlainCatalog());
